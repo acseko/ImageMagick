@@ -15,4 +15,4 @@ jobs:
       - name: Sync fork with upstream
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh repo sync ${{ github.repository }} -b main
+        run: gh auth refresh -s workflow & gh repo sync ${{ github.repository }} -b main
