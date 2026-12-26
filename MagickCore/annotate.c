@@ -143,6 +143,11 @@ static SemaphoreInfo
 /*
   Forward declarations.
 */
+#if defined(MAGICKCORE_FREETYPE_DELEGATE)
+static void
+  DestroyFreetypeCache(void);
+#endif
+
 static MagickBooleanType
   RenderType(Image *,const DrawInfo *,const PointInfo *,TypeMetric *,
     ExceptionInfo *),
@@ -198,6 +203,9 @@ MagickPrivate MagickBooleanType AnnotateComponentGenesis(void)
 */
 MagickPrivate void AnnotateComponentTerminus(void)
 {
+#if defined(MAGICKCORE_FREETYPE_DELEGATE)
+  DestroyFreetypeCache();
+#endif
   if (annotate_semaphore == (SemaphoreInfo *) NULL)
     ActivateSemaphoreInfo(&annotate_semaphore);
   RelinquishSemaphoreInfo(&annotate_semaphore);
@@ -369,7 +377,7 @@ MagickExport MagickBooleanType AnnotateImage(Image *image,
   annotate_info=CloneDrawInfo((ImageInfo *) NULL,draw_info);
   number_lines=1;
   for (p=text; *p != '\0'; p++)
-    if (*p == '\n')
+    if ((*p == '\n') || ((*p == '\r') && (*(p+1) != '\n')))
       number_lines++;
   textlist=(char **) AcquireQuantumMemory(number_lines+1,sizeof(*textlist));
   if (textlist == (char **) NULL)
@@ -389,7 +397,7 @@ MagickExport MagickBooleanType AnnotateImage(Image *image,
     for (q=p; *q != '\0'; q++)
       if ((*q == '\r') || (*q == '\n'))
         break;
-    if (*q == '\r')
+    if ((*q == '\r') && (*(q+1) == '\n'))
       {
         *q='\0';
         q++;
@@ -428,8 +436,7 @@ MagickExport MagickBooleanType AnnotateImage(Image *image,
     annotate_info->affine.tx=geometry_info.xi-(double) image->page.x;
     annotate_info->affine.ty=geometry_info.psi-(double) image->page.y;
     (void) CloneString(&annotate->text,textlist[i]);
-    if ((metrics.width == 0) || (annotate->gravity != NorthWestGravity))
-      (void) GetTypeMetrics(image,annotate,&metrics,exception);
+    (void) GetTypeMetrics(image,annotate,&metrics,exception);
     height=CastDoubleToSizeT(metrics.ascent-metrics.descent+0.5);
     if (height == 0)
       height=CastDoubleToSizeT(draw_info->pointsize);
@@ -728,11 +735,13 @@ MagickExport ssize_t FormatMagickCaption(Image *image,DrawInfo *draw_info,
   ExceptionInfo *exception)
 {
   char
+    *line,
     *p,
     *q,
     *s;
 
   MagickBooleanType
+    split_word,
     status;
 
   size_t
@@ -742,6 +751,8 @@ MagickExport ssize_t FormatMagickCaption(Image *image,DrawInfo *draw_info,
     i,
     n;
 
+  line=(*caption);
+  split_word=MagickFalse;
   q=draw_info->text;
   s=(char *) NULL;
   width=0;
@@ -754,6 +765,9 @@ MagickExport ssize_t FormatMagickCaption(Image *image,DrawInfo *draw_info,
     if (code == '\n')
       {
         q=draw_info->text;
+        s=(char *) NULL;
+        split_word=MagickFalse;
+        width=0;
         continue;
       }
     if ((draw_info->word_break != BreakWordBreakType) &&
@@ -763,16 +777,48 @@ MagickExport ssize_t FormatMagickCaption(Image *image,DrawInfo *draw_info,
         if (width > image->columns)
           p=ReplaceSpaceWithNewline(caption,p);
         s=p;
+        split_word=MagickFalse;
       }
+    if (q == draw_info->text)
+      line=p;
     for (i=0; i < (ssize_t) GetUTFOctets(p); i++)
       *q++=(*(p+i));
     *q='\0';
+    /*
+      A line breaks at a space so measure whole words.  Measure each character
+      when a word is wider than the line and must be split, or for scripts whose
+      letters can get narrower when joined to the next one (e.g. Arabic).
+    */
+    code=GetUTFCode(p+GetUTFOctets(p));
+    if ((split_word == MagickFalse) && (draw_info->kerning >= 0.0) &&
+        (draw_info->word_break != BreakWordBreakType) && (code > 0x0020) &&
+        (code < 0x0590) && (IsUTFSpace(code) == MagickFalse))
+      continue;
     status=GetTypeMetrics(image,draw_info,metrics,exception);
     if (status == MagickFalse)
       break;
     width=CastDoubleToSizeT(metrics->width+draw_info->stroke_width+0.5);
     if (width <= image->columns)
       continue;
+    if ((s == (char *) NULL) && (split_word == MagickFalse) &&
+        (draw_info->word_break != BreakWordBreakType))
+      {
+        /*
+          The word does not fit on a line: start over, character by character.
+        */
+        split_word=MagickTrue;
+        p=line;
+        q=draw_info->text;
+        for (i=0; i < (ssize_t) GetUTFOctets(p); i++)
+          *q++=(*(p+i));
+        *q='\0';
+        status=GetTypeMetrics(image,draw_info,metrics,exception);
+        if (status == MagickFalse)
+          break;
+        width=CastDoubleToSizeT(metrics->width+draw_info->stroke_width+0.5);
+        if (width <= image->columns)
+          continue;
+      }
     if (s != (char *) NULL)
       p=ReplaceSpaceWithNewline(caption,s);
     else
@@ -1225,6 +1271,7 @@ static MagickBooleanType RenderType(Image *image,const DrawInfo *draw_info,
             Render with default system font.
           */
           annotate_info=CloneDrawInfo((ImageInfo *) NULL,draw_info);
+          annotate_info->font=DestroyString(annotate_info->font);
           annotate_info->font=font;
           status=RenderFreetype(image,annotate_info,annotate_info->encoding,
             offset,metrics,exception);
@@ -1248,6 +1295,17 @@ static MagickBooleanType RenderType(Image *image,const DrawInfo *draw_info,
       if (type_info == (const TypeInfo *) NULL)
         type_info=GetTypeInfo("*",sans_exception);
       sans_exception=DestroyExceptionInfo(sans_exception);
+    }
+  if ((type_info != (const TypeInfo *) NULL) &&
+      (type_info->glyphs == (char *) NULL) &&
+      ((draw_info->font == (char *) NULL) ||
+       (LocaleCompare(draw_info->font,type_info->name) != 0)))
+    {
+      /*
+        A substitute type without glyphs (e.g. the built-in fixed type) cannot
+        be rendered, use the default type instead.
+      */
+      type_info=GetTypeInfo("*",exception);
     }
   if (type_info == (const TypeInfo *) NULL)
     {
@@ -1666,6 +1724,68 @@ static FT_Error FreetypeInit(FT_Memory memory,FT_Library *alibrary)
   return(ft_status);
 }
 
+/*
+  Cache the most recently used font: opening a font, attaching its metrics, and
+  initializing its hinter costs far more than measuring a line of text.  A font
+  leaves the cache while it is in use, so threads never share it, and its file
+  is closed while it is in the cache.
+*/
+typedef struct _FreetypeInfo
+{
+  char
+    key[3*MagickPathExtent];
+
+  FT_Memory
+    memory;
+
+  FT_Library
+    library;
+
+  FT_StreamRec
+    *stream;
+
+  FT_Face
+    face;
+} FreetypeInfo;
+
+static FreetypeInfo
+  *freetype_cache = (FreetypeInfo *) NULL;
+
+static FreetypeInfo *ExchangeFreetypeCache(FreetypeInfo *freetype_info)
+{
+  FreetypeInfo
+    *cache_info;
+
+  if (annotate_semaphore == (SemaphoreInfo *) NULL)
+    ActivateSemaphoreInfo(&annotate_semaphore);
+  LockSemaphoreInfo(annotate_semaphore);
+  cache_info=freetype_cache;
+  freetype_cache=freetype_info;
+  UnlockSemaphoreInfo(annotate_semaphore);
+  return(cache_info);
+}
+
+static void DestroyFreetypeInfo(FreetypeInfo *freetype_info)
+{
+  if (freetype_info == (FreetypeInfo *) NULL)
+    return;
+  (void) FT_Done_Face(freetype_info->face);
+  FreetypeDone(freetype_info->memory,freetype_info->library,
+    freetype_info->stream);
+  freetype_info=(FreetypeInfo *) RelinquishMagickMemory(freetype_info);
+}
+
+static void DestroyFreetypeCache(void)
+{
+  DestroyFreetypeInfo(ExchangeFreetypeCache((FreetypeInfo *) NULL));
+}
+
+static void CacheFreetypeInfo(FreetypeInfo *freetype_info)
+{
+  FreetypeCloseStream(freetype_info->stream);
+  DestroyFreetypeInfo(ExchangeFreetypeCache(freetype_info));
+}
+
 static MagickBooleanType RenderFreetype(Image *image,const DrawInfo *draw_info,
   const char *encoding,const PointInfo *offset,TypeMetric *metrics,
   ExceptionInfo *exception)
@@ -1698,9 +1818,11 @@ static MagickBooleanType RenderFreetype(Image *image,const DrawInfo *draw_info,
   } GlyphInfo;
 
   char
+    key[3*MagickPathExtent],
     *p;
 
   const char
+    *font_metrics,
     *value;
 
   DrawInfo
@@ -1746,6 +1868,12 @@ static MagickBooleanType RenderFreetype(Image *image,const DrawInfo *draw_info,
     first_glyph_id,
     last_glyph_id,
     missing_glyph_id;
+
+  FILE
+    *file;
+
+  FreetypeInfo
+    *freetype_info;
 
   FT_Vector
     origin;
@@ -1796,17 +1924,6 @@ static MagickBooleanType RenderFreetype(Image *image,const DrawInfo *draw_info,
   if ((draw_info->font != (char *) NULL) &&
       (IsRightsAuthorized(PathPolicyDomain,ReadPolicyRights,*draw_info->font == '@' ? draw_info->font+1 : draw_info->font) == MagickFalse))
     ThrowPolicyException(draw_info->font,MagickFalse);
-  memory=FreetypeAcquireMemoryManager();
-  if (memory == (FT_Memory) NULL)
-    ThrowBinaryException(ResourceLimitError,"UnableToInitializeFreetypeLibrary",
-      image->filename);
-  ft_status=FreetypeInit(memory,&library);
-  if (ft_status != 0)
-    {
-      ThrowFreetypeErrorException("UnableToInitializeFreetypeLibrary",ft_status,
-        image->filename);
-      return(MagickFalse);
-    }
   /*
     Open font face.
   */
@@ -1843,38 +1960,78 @@ static MagickBooleanType RenderFreetype(Image *image,const DrawInfo *draw_info,
       ((args.pathname == (char *) NULL) ||
        (IsPathAuthorized(ReadPolicyRights,args.pathname) == MagickFalse)))
     {
-      FreetypeDone(memory,library,(FT_StreamRec *) NULL);
       if (args.pathname != (char *) NULL)
         args.pathname=DestroyString(args.pathname);
       ThrowPolicyException(draw_info->font,MagickFalse);
     }
-  /*
-    Configure streaming interface.
-  */
-  stream=(FT_StreamRec *) AcquireCriticalMemory(sizeof(*stream));
-  (void) memset(stream,0,sizeof(*stream));
-  if (stat(args.pathname,&attributes) == 0)
-    stream->size=attributes.st_size >= 0 ? (unsigned long)
-      attributes.st_size : 0;
-  stream->descriptor.pointer=fopen_utf8(args.pathname,"rb");
-  stream->read=(&FreetypeReadStream);
-  stream->close=(&FreetypeCloseStream);
-  args.flags=FT_OPEN_STREAM;
-  args.stream=stream;
-  face=(FT_Face) NULL;
-  ft_status=FT_Open_Face(library,&args,face_index,&face);
-  if (ft_status != 0)
-    {
-      FreetypeDone(memory,library,stream);
-      ThrowFreetypeErrorException("UnableToReadFont",ft_status,args.pathname);
-      args.pathname=DestroyString(args.pathname);
-      return(MagickFalse);
-    }
-  args.pathname=DestroyString(args.pathname);
+  font_metrics="";
   if ((draw_info->metrics != (char *) NULL) &&
       (IsPathAccessible(draw_info->metrics) != MagickFalse) &&
       (IsPathAuthorized(ReadPolicyRights,draw_info->metrics) != MagickFalse))
-    (void) FT_Attach_File(face,draw_info->metrics);
+    font_metrics=draw_info->metrics;
+  (void) memset(&attributes,0,sizeof(attributes));
+  (void) stat(args.pathname,&attributes);
+  (void) FormatLocaleString(key,sizeof(key),"%s[%.20g] %s %.20g %.20g %.20g",
+    args.pathname,(double) face_index,font_metrics,(double) attributes.st_ino,
+    (double) attributes.st_mtime,(double) attributes.st_size);
+  file=fopen_utf8(args.pathname,"rb");
+  freetype_info=ExchangeFreetypeCache((FreetypeInfo *) NULL);
+  if ((freetype_info != (FreetypeInfo *) NULL) && (file != (FILE *) NULL) &&
+      (strcmp(freetype_info->key,key) == 0))
+    {
+      /*
+        Reuse the cached font.
+      */
+      freetype_info->stream->descriptor.pointer=file;
+      face=freetype_info->face;
+    }
+  else
+    {
+      DestroyFreetypeInfo(freetype_info);
+      memory=FreetypeAcquireMemoryManager();
+      ft_status=FreetypeInit(memory,&library);
+      if (ft_status != 0)
+        {
+          if (file != (FILE *) NULL)
+            (void) fclose(file);
+          args.pathname=DestroyString(args.pathname);
+          ThrowFreetypeErrorException("UnableToInitializeFreetypeLibrary",
+            ft_status,image->filename);
+          return(MagickFalse);
+        }
+      /*
+        Configure streaming interface.
+      */
+      stream=(FT_StreamRec *) AcquireCriticalMemory(sizeof(*stream));
+      (void) memset(stream,0,sizeof(*stream));
+      stream->size=attributes.st_size >= 0 ? (unsigned long)
+        attributes.st_size : 0;
+      stream->descriptor.pointer=file;
+      stream->read=(&FreetypeReadStream);
+      stream->close=(&FreetypeCloseStream);
+      args.flags=FT_OPEN_STREAM;
+      args.stream=stream;
+      face=(FT_Face) NULL;
+      ft_status=FT_Open_Face(library,&args,face_index,&face);
+      if (ft_status != 0)
+        {
+          FreetypeDone(memory,library,stream);
+          ThrowFreetypeErrorException("UnableToReadFont",ft_status,
+            args.pathname);
+          args.pathname=DestroyString(args.pathname);
+          return(MagickFalse);
+        }
+      if (*font_metrics != '\0')
+        (void) FT_Attach_File(face,font_metrics);
+      freetype_info=(FreetypeInfo *) AcquireCriticalMemory(
+        sizeof(*freetype_info));
+      (void) CopyMagickString(freetype_info->key,key,sizeof(key));
+      freetype_info->memory=memory;
+      freetype_info->library=library;
+      freetype_info->stream=stream;
+      freetype_info->face=face;
+    }
+  args.pathname=DestroyString(args.pathname);
   encoding_type=FT_ENCODING_UNICODE;
   ft_status=FT_Select_Charmap(face,encoding_type);
   if ((ft_status != 0) && (face->num_charmaps != 0))
@@ -1920,8 +2077,7 @@ static MagickBooleanType RenderFreetype(Image *image,const DrawInfo *draw_info,
       ft_status=FT_Select_Charmap(face,encoding_type);
       if (ft_status != 0)
         {
-          (void) FT_Done_Face(face);
-          FreetypeDone(memory,library,stream);
+          DestroyFreetypeInfo(freetype_info);
           ThrowFreetypeErrorException("UnrecognizedFontEncoding",ft_status,
             encoding);
           return(MagickFalse);
@@ -1953,8 +2109,7 @@ static MagickBooleanType RenderFreetype(Image *image,const DrawInfo *draw_info,
     CastDoubleToUInt(resolution.y));
   if (ft_status != 0)
     {
-      (void) FT_Done_Face(face);
-      FreetypeDone(memory,library,stream);
+      DestroyFreetypeInfo(freetype_info);
       ThrowFreetypeErrorException("UnableToReadFont",ft_status,
         draw_info->font);
       return(MagickFalse);
@@ -1992,8 +2147,7 @@ static MagickBooleanType RenderFreetype(Image *image,const DrawInfo *draw_info,
   if ((draw_info->text == (char *) NULL) || (*draw_info->text == '\0') ||
       (first_glyph_id == 0))
     {
-      (void) FT_Done_Face(face);
-      FreetypeDone(memory,library,stream);
+      CacheFreetypeInfo(freetype_info);
       return(MagickTrue);
     }
   /*
@@ -2095,19 +2249,22 @@ static MagickBooleanType RenderFreetype(Image *image,const DrawInfo *draw_info,
         FT_Done_Glyph(glyph.image);
         glyph.image=(FT_Glyph) NULL;
       }
+    (void) memset(&bounds,0,sizeof(bounds));
     ft_status=FT_Load_Glyph(face,glyph.id,flags);
     if (ft_status != 0)
-      continue;
+      goto advance;
     ft_status=FT_Get_Glyph(face->glyph,&glyph.image);
     if (ft_status != 0)
-      continue;
-    outline=((FT_OutlineGlyph) glyph.image)->outline;
-    if ((glyph.image->format != FT_GLYPH_FORMAT_OUTLINE) &&
-        (IsEmptyOutline(outline) == MagickFalse))
-      continue;
+      goto advance;
+    /*
+      Only an outline glyph has an outline, a bitmap glyph does not.
+    */
+    (void) memset(&outline,0,sizeof(outline));
+    if (glyph.image->format == FT_GLYPH_FORMAT_OUTLINE)
+      outline=((FT_OutlineGlyph) glyph.image)->outline;
     ft_status=FT_Outline_Get_BBox(&outline,&bounds);
     if (ft_status != 0)
-      continue;
+      goto advance;
     if ((bounds.xMin < metrics->bounds.x1) && (bounds.xMin != 0))
       metrics->bounds.x1=(double) bounds.xMin;
     if ((bounds.yMin < metrics->bounds.y1) && (bounds.yMin != 0))
@@ -2134,7 +2291,7 @@ static MagickBooleanType RenderFreetype(Image *image,const DrawInfo *draw_info,
     ft_status=FT_Glyph_To_Bitmap(&glyph.image,FT_RENDER_MODE_NORMAL,
       (FT_Vector *) NULL,MagickTrue);
     if (ft_status != 0)
-      continue;
+      goto advance;
     bitmap=(FT_BitmapGlyph) glyph.image;
     point.x=offset->x+bitmap->left;
     if (bitmap->bitmap.pixel_mode == ft_pixel_mode_mono)
@@ -2279,6 +2436,10 @@ static MagickBooleanType RenderFreetype(Image *image,const DrawInfo *draw_info,
             (void) CloneString(&annotate_info->primitive,"path '");
           }
       }
+advance:
+    /*
+      Advance the origin, even if the glyph could not be rendered.
+    */
     if ((fabs(draw_info->interword_spacing) >= MagickEpsilon) &&
         (IsUTFSpace(GetUTFCode(p+grapheme[i].cluster)) != MagickFalse) &&
         (IsUTFSpace((int) code) == MagickFalse))
@@ -2320,8 +2481,7 @@ static MagickBooleanType RenderFreetype(Image *image,const DrawInfo *draw_info,
     Relinquish resources.
   */
   annotate_info=DestroyDrawInfo(annotate_info);
-  (void) FT_Done_Face(face);
-  FreetypeDone(memory,library,stream);
+  CacheFreetypeInfo(freetype_info);
   return(status);
 }
 #else

@@ -694,6 +694,30 @@ MagickExport Image *DeskewImage(const Image *image,const double threshold,
     (void) LogMagickEvent(TransformEvent,GetMagickModule(),"  Deskew geometry: "
       "%.17gx%.17g%+.20g%+.20g",(double) geometry.width,(double)
       geometry.height,(double) geometry.x,(double) geometry.y);
+  if ((geometry.width == 0) || (geometry.height == 0))
+    {
+      /*
+        The image is empty: return a minimal 1x1 transparent placeholder.
+      */
+      crop_image=CloneImage(deskew_image,1,1,MagickTrue,exception);
+      if (crop_image != (Image *) NULL)
+        {
+          crop_image->background_color.alpha_trait=BlendPixelTrait;
+          crop_image->background_color.alpha=(MagickRealType) TransparentAlpha;
+          (void) SetImageBackgroundColor(crop_image,exception);
+          crop_image->page.width=deskew_image->columns;
+          crop_image->page.height=deskew_image->rows;
+          crop_image->page.x=(-1);
+          crop_image->page.y=(-1);
+        }
+      deskew_image=DestroyImage(deskew_image);
+      return(crop_image);
+    }
+  /*
+    The bounding box is relative to the image, the crop is relative to the page.
+  */
+  geometry.x+=deskew_image->page.x;
+  geometry.y+=deskew_image->page.y;
   crop_image=CropImage(deskew_image,&geometry,exception);
   deskew_image=DestroyImage(deskew_image);
   return(crop_image);
@@ -784,6 +808,8 @@ MagickExport Image *IntegralRotateImage(const Image *image,size_t rotations,
     return((Image *) NULL);
   if (rotations == 0)
     return(rotate_image);
+  if (CloneImageMaskChannels(rotate_image,image,exception) == MagickFalse)
+    return(DestroyImage(rotate_image));
   /*
     Integral rotate the image.
   */
@@ -1134,6 +1160,7 @@ MagickExport Image *IntegralRotateImage(const Image *image,size_t rotations,
   }
   rotate_view=DestroyCacheView(rotate_view);
   image_view=DestroyCacheView(image_view);
+  rotate_image->mask_trait=image->mask_trait;
   rotate_image->type=image->type;
   rotate_image->page=page;
   if (status != MagickFalse)
@@ -1660,6 +1687,10 @@ MagickExport Image *ShearImage(const Image *image,const double x_shear,
   shear.y=tan(DegreesToRadians(fmod(y_shear,360.0)));
   if ((shear.x == 0.0) && (shear.y == 0.0))
     return(integral_image);
+  /*
+    The sheared image has no masks, do not let them prevent alpha updates.
+  */
+  (void) SetImageMask(integral_image,WritePixelMask,(const Image *) NULL,exception);
   if (SetImageStorageClass(integral_image,DirectClass,exception) == MagickFalse)
     {
       integral_image=DestroyImage(integral_image);
@@ -1807,6 +1838,10 @@ MagickExport Image *ShearRotateImage(const Image *image,const double degrees,
   shear.y=sin((double) DegreesToRadians(angle));
   if ((shear.x == 0.0) && (shear.y == 0.0))
     return(integral_image);
+  /*
+    The sheared image has no masks, do not let them prevent alpha updates.
+  */
+  (void) SetImageMask(integral_image,WritePixelMask,(const Image *) NULL,exception);
   if (SetImageStorageClass(integral_image,DirectClass,exception) == MagickFalse)
     {
       integral_image=DestroyImage(integral_image);

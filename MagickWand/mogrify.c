@@ -175,6 +175,31 @@ static inline Image *GetImageCache(const ImageInfo *image_info,const char *path,
   return(image);
 }
 
+static MagickBooleanType IsMultipartImage(const ImageInfo *image_info,
+  const Image *image,const char *filename)
+{
+  ExceptionInfo
+    *sans_exception;
+
+  ImageInfo
+    *write_info;
+
+  MagickBooleanType
+    status;
+
+  if (GetNextImageInList(image) == (Image *) NULL)
+    return(MagickFalse);
+  write_info=CloneImageInfo(image_info);
+  (void) CopyMagickString(write_info->filename,filename,MagickPathExtent);
+  sans_exception=AcquireExceptionInfo();
+  (void) SetImageInfo(write_info,(unsigned int) GetImageListLength(image),
+    sans_exception);
+  sans_exception=DestroyExceptionInfo(sans_exception);
+  status=write_info->adjoin == MagickFalse ? MagickTrue : MagickFalse;
+  write_info=DestroyImageInfo(write_info);
+  return(status);
+}
+
 static inline MagickBooleanType IsPathWritable(const char *path)
 {
   if (IsPathAccessible(path) == MagickFalse)
@@ -492,8 +517,10 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
   CompositeOperator
     compose;
 
+  char
+    *format;
+
   const char
-    *format,
     *option;
 
   double
@@ -550,7 +577,13 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
   attenuate=1.0;
   compose=(*image)->compose;
   interpolate_method=UndefinedInterpolatePixel;
-  format=GetImageOption(mogrify_info,"format");
+  /*
+    Copy the format: the option it comes from may be redefined below.
+  */
+  format=(char *) NULL;
+  option=GetImageOption(mogrify_info,"format");
+  if (option != (const char *) NULL)
+    format=ConstantString(option);
   SetGeometry(*image,&region_geometry);
   /*
     Transmogrify the image.
@@ -646,6 +679,8 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
             /*
               Annotate image.
             */
+            if (*option == '+')
+              break;
             (void) SyncImageSettings(mogrify_info,*image,exception);
             SetGeometryInfo(&geometry_info);
             flags=ParseGeometry(argv[i+1],&geometry_info);
@@ -762,6 +797,8 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
             /*
               Black threshold image.
             */
+            if (*option == '+')
+              break;
             (void) SyncImageSettings(mogrify_info,*image,exception);
             (void) BlackThresholdImage(*image,argv[i+1],exception);
             break;
@@ -817,6 +854,12 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
           }
         if (LocaleCompare("box",option+1) == 0)
           {
+            if (*option == '+')
+              {
+                (void) QueryColorCompliance("none",AllCompliance,
+                  &draw_info->undercolor,exception);
+                break;
+              }
             (void) QueryColorCompliance(argv[i+1],AllCompliance,
               &draw_info->undercolor,exception);
             break;
@@ -853,15 +896,15 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
             flags=ParseGeometry(argv[i+1],&geometry_info);
             if ((flags & SigmaValue) == 0)
               geometry_info.sigma=1.0;
-            if ((flags & XiValue) == 0)
-              geometry_info.xi=0.10;
-            if ((flags & PsiValue) == 0)
-              geometry_info.psi=0.30;
             if ((flags & PercentValue) != 0)
               {
                 geometry_info.xi/=100.0;
                 geometry_info.psi/=100.0;
               }
+            if ((flags & XiValue) == 0)
+              geometry_info.xi=0.10;
+            if ((flags & PsiValue) == 0)
+              geometry_info.psi=0.30;
             mogrify_image=CannyEdgeImage(*image,geometry_info.rho,
               geometry_info.sigma,geometry_info.xi,geometry_info.psi,exception);
             break;
@@ -1055,6 +1098,11 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
         if (LocaleCompare("compose",option+1) == 0)
           {
             (void) SyncImageSettings(mogrify_info,*image,exception);
+            if (*option == '+')
+              {
+                compose=OverCompositeOp;
+                break;
+              }
             compose=(CompositeOperator) ParseCommandOption(MagickComposeOptions,
               MagickFalse,argv[i+1]);
             break;
@@ -1173,6 +1221,11 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
             /*
               Set image density.
             */
+            if (*option == '+')
+              {
+                (void) CloneString(&draw_info->density,(const char *) NULL);
+                break;
+              }
             (void) CloneString(&draw_info->density,argv[i+1]);
             break;
           }
@@ -1317,6 +1370,8 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
             /*
               Draw image.
             */
+            if (*option == '+')
+              break;
             (void) SyncImageSettings(mogrify_info,*image,exception);
             (void) CloneString(&draw_info->primitive,argv[i+1]);
             (void) DrawImage(*image,draw_info,exception);
@@ -1368,6 +1423,11 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
           }
         if (LocaleCompare("encoding",option+1) == 0)
           {
+            if (*option == '+')
+              {
+                (void) CloneString(&draw_info->encoding,(const char *) NULL);
+                break;
+              }
             (void) CloneString(&draw_info->encoding,argv[i+1]);
             break;
           }
@@ -1464,16 +1524,14 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
                   draw_info->fill_pattern=DestroyImage(draw_info->fill_pattern);
                 break;
               }
+            if (draw_info->fill_pattern != (Image *) NULL)
+              draw_info->fill_pattern=DestroyImage(draw_info->fill_pattern);
             sans=AcquireExceptionInfo();
             status=QueryColorCompliance(argv[i+1],AllCompliance,&color,sans);
             sans=DestroyExceptionInfo(sans);
             if (status == MagickFalse)
-              {
-                if (draw_info->fill_pattern != (Image *) NULL)
-                  draw_info->fill_pattern=DestroyImage(draw_info->fill_pattern);
-                draw_info->fill_pattern=GetImageCache(mogrify_info,argv[i+1],
-                  exception);
-              }
+              draw_info->fill_pattern=GetImageCache(mogrify_info,argv[i+1],
+                exception);
             else
               draw_info->fill=fill=color;
             break;
@@ -1525,7 +1583,13 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
           }
         if (LocaleCompare("format",option+1) == 0)
           {
-            format=argv[i+1];
+            if (*option == '+')
+              {
+                if (format != (char *) NULL)
+                  format=DestroyString(format);
+                break;
+              }
+            (void) CloneString(&format,argv[i+1]);
             break;
           }
         if (LocaleCompare("frame",option+1) == 0)
@@ -1799,6 +1863,8 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
             /*
               Implode image.
             */
+            if (*option == '+')
+              break;
             (void) SyncImageSettings(mogrify_info,*image,exception);
             (void) ParseGeometry(argv[i+1],&geometry_info);
             mogrify_image=ImplodeImage(*image,geometry_info.rho,
@@ -1822,6 +1888,11 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
           }
         if (LocaleCompare("interpolate",option+1) == 0)
           {
+            if (*option == '+')
+              {
+                interpolate_method=UndefinedInterpolatePixel;
+                break;
+              }
             interpolate_method=(PixelInterpolateMethod) ParseCommandOption(
               MagickInterpolateOptions,MagickFalse,argv[i+1]);
             break;
@@ -2334,6 +2405,8 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
           }
         if (LocaleCompare("ordered-dither",option+1) == 0)
           {
+            if (*option == '+')
+              break;
             (void) SyncImageSettings(mogrify_info,*image,exception);
             (void) OrderedDitherImage(*image,argv[i+1],exception);
             break;
@@ -2344,6 +2417,8 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
       {
         if (LocaleCompare("paint",option+1) == 0)
           {
+            if (*option == '+')
+              break;
             (void) SyncImageSettings(mogrify_info,*image,exception);
             (void) ParseGeometry(argv[i+1],&geometry_info);
             mogrify_image=OilPaintImage(*image,geometry_info.rho,
@@ -2698,6 +2773,20 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
               (*image)->filter,exception);
             break;
           }
+        if (LocaleCompare("retinex",option+1) == 0)
+          {
+            /*
+              Multiscale retinex with color restoration.
+            */
+            (void) SyncImageSettings(mogrify_info,*image,exception);
+            flags=ParseGeometry(argv[i+1],&geometry_info);
+            if ((flags & RhoValue) == 0)
+              geometry_info.rho=300.0;
+            if ((flags & SigmaValue) == 0)
+              geometry_info.sigma=100.0;
+            (void) RetinexImage(*image,geometry_info.rho,geometry_info.sigma,exception);
+            break;
+          }
         if (LocaleCompare("roll",option+1) == 0)
           {
             /*
@@ -2707,8 +2796,10 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
             flags=ParsePageGeometry(*image,argv[i+1],&geometry,exception);
             if ((flags & PercentValue) != 0)
               {
-                geometry.x*=(ssize_t) ((*image)->columns/100.0);
-                geometry.y*=(ssize_t) ((*image)->rows/100.0);
+                geometry.x=CastDoubleToSsizeT((double) geometry.x*
+                  (double) (*image)->columns/100.0);
+                geometry.y=CastDoubleToSsizeT((double) geometry.y*
+                  (double) (*image)->rows/100.0);
               }
             mogrify_image=RollImage(*image,geometry.x,geometry.y,exception);
             break;
@@ -2901,8 +2992,9 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
             if ((flags & PsiValue) == 0)
               geometry_info.psi=4.0;
             mogrify_image=ShadowImage(*image,geometry_info.rho,
-              geometry_info.sigma,(ssize_t) ceil(geometry_info.xi-0.5),
-              (ssize_t) ceil(geometry_info.psi-0.5),exception);
+              geometry_info.sigma,
+              CastDoubleToSsizeT(ceil(geometry_info.xi-0.5)),
+              CastDoubleToSsizeT(ceil(geometry_info.psi-0.5)),exception);
             break;
           }
         if (LocaleCompare("sharpen",option+1) == 0)
@@ -3095,17 +3187,14 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
                     draw_info->stroke_pattern);
                 break;
               }
+            if (draw_info->stroke_pattern != (Image *) NULL)
+              draw_info->stroke_pattern=DestroyImage(draw_info->stroke_pattern);
             sans=AcquireExceptionInfo();
             status=QueryColorCompliance(argv[i+1],AllCompliance,&color,sans);
             sans=DestroyExceptionInfo(sans);
             if (status == MagickFalse)
-              {
-                if (draw_info->stroke_pattern != (Image *) NULL)
-                  draw_info->stroke_pattern=DestroyImage(
-                    draw_info->stroke_pattern);
-                draw_info->stroke_pattern=GetImageCache(mogrify_info,argv[i+1],
-                  exception);
-              }
+              draw_info->stroke_pattern=GetImageCache(mogrify_info,argv[i+1],
+                exception);
             else
               draw_info->stroke=color;
             break;
@@ -3268,6 +3357,12 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
       {
         if (LocaleCompare("undercolor",option+1) == 0)
           {
+            if (*option == '+')
+              {
+                (void) QueryColorCompliance("none",AllCompliance,
+                  &draw_info->undercolor,exception);
+                break;
+              }
             (void) QueryColorCompliance(argv[i+1],AllCompliance,
               &draw_info->undercolor,exception);
             break;
@@ -3329,18 +3424,19 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
             flags=ParseGeometry(argv[i+1],&geometry_info);
             if ((flags & SigmaValue) == 0)
               geometry_info.sigma=1.0;
-            if ((flags & XiValue) == 0)
-              geometry_info.xi=0.1*(*image)->columns;
-            if ((flags & PsiValue) == 0)
-              geometry_info.psi=0.1*(*image)->rows;
             if ((flags & PercentValue) != 0)
               {
                 geometry_info.xi*=(double) (*image)->columns/100.0;
                 geometry_info.psi*=(double) (*image)->rows/100.0;
               }
+            if ((flags & XiValue) == 0)
+              geometry_info.xi=0.1*(*image)->columns;
+            if ((flags & PsiValue) == 0)
+              geometry_info.psi=0.1*(*image)->rows;
             mogrify_image=VignetteImage(*image,geometry_info.rho,
-              geometry_info.sigma,(ssize_t) ceil(geometry_info.xi-0.5),
-              (ssize_t) ceil(geometry_info.psi-0.5),exception);
+              geometry_info.sigma,
+              CastDoubleToSsizeT(ceil(geometry_info.xi-0.5)),
+              CastDoubleToSsizeT(ceil(geometry_info.psi-0.5)),exception);
             break;
           }
         if (LocaleCompare("virtual-pixel",option+1) == 0)
@@ -3449,6 +3545,11 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
           }
         if (LocaleCompare("word-break",option+1) == 0)
           {
+            if (*option == '+')
+              {
+                (void) SetImageOption(image_info,option+1,"undefined");
+                break;
+              }
             (void) SetImageOption(image_info,option+1,argv[i+1]);
             break;
           }
@@ -3467,6 +3568,8 @@ WandExport MagickBooleanType MogrifyImage(ImageInfo *image_info,const int argc,
   /*
     Free resources.
   */
+  if (format != (char *) NULL)
+    format=DestroyString(format);
   quantize_info=DestroyQuantizeInfo(quantize_info);
   draw_info=DestroyDrawInfo(draw_info);
   mogrify_info=DestroyImageInfo(mogrify_info);
@@ -3660,6 +3763,7 @@ static MagickBooleanType MogrifyUsage(void)
       "  -resample geometry   change the resolution of an image\n"
       "  -reshape geometry    reshape the image\n"
       "  -resize geometry     resize the image\n"
+      "  -retinex geometry    enhance color, contrast, and shadow detail\n"
       "  -roll geometry       roll an image vertically or horizontally\n"
       "  -rotate degrees      apply Paeth rotation to the image\n"
       "  -rotational-blur angle\n"
@@ -3882,6 +3986,13 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
     argv[i]=DestroyString(argv[i]); \
   argv=(char **) RelinquishMagickMemory(argv); \
 }
+#define FinalizeMogrifyFile() \
+{ \
+  InheritException(command_exception,exception); \
+  exception=DestroyExceptionInfo(exception); \
+  exception=command_exception; \
+  status&=command_status; \
+}
 #define ThrowMogrifyException(asperity,tag,option) \
 { \
   char *message = GetExceptionMessage(errno);     \
@@ -3904,6 +4015,9 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
     *option,
     *path;
 
+  ExceptionInfo
+    *command_exception;
+
   Image
     *image;
 
@@ -3919,6 +4033,7 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
     respect_parentheses;
 
   MagickStatusType
+    command_status,
     status;
 
   ssize_t
@@ -4009,7 +4124,13 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
 
         /*
           Option is a file name: begin by reading image from specified file.
+          Each file has its own status and exceptions so that a failure with one
+          file does not prevent the files that follow from being updated.
         */
+        command_status=status;
+        command_exception=exception;
+        status=MagickTrue;
+        exception=AcquireExceptionInfo();
         FireImageStack(MagickFalse,MagickFalse,pend);
         filename=argv[i];
         if ((LocaleCompare(filename,"--") == 0) && (i < ((ssize_t) argc-1)))
@@ -4018,7 +4139,10 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
         status&=(MagickStatusType) (images != (Image *) NULL) &&
           (exception->severity < ErrorException);
         if (images == (Image *) NULL)
-          continue;
+          {
+            FinalizeMogrifyFile();
+            continue;
+          }
         properties=(*GetBlobProperties(images));
         if (format != (char *) NULL)
           GetPathComponent(images->magick_filename,
@@ -4034,14 +4158,17 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
         AppendImageStack(images);
         FinalizeImageSettings(image_info,image,MagickFalse);
         if (image == (Image *) NULL)
-          continue;
+          {
+            FinalizeMogrifyFile();
+            continue;
+          }
         if (global_colormap != MagickFalse)
           {
             QuantizeInfo
               *quantize_info;
 
             quantize_info=AcquireQuantizeInfo(image_info);
-            (void) RemapImages(quantize_info,images,(Image *) NULL,exception);
+            (void) RemapImages(quantize_info,image,(Image *) NULL,exception);
             quantize_info=DestroyQuantizeInfo(quantize_info);
           }
         *backup_filename='\0';
@@ -4071,6 +4198,7 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
               PolicyError,"NotAuthorized","`%s'",image->filename);
             status=MagickFalse;
             RemoveAllImageStack();
+            FinalizeMogrifyFile();
             continue;
           }
         if ((LocaleCompare(image->filename,"-") != 0) &&
@@ -4094,6 +4222,10 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
               MagickPathExtent);
             for (attempt=0; attempt < TMP_MAX; attempt++)
             {
+              char
+                expand_filename[MagickPathExtent],
+                *q;
+
               StringInfo
                 *key_info;
 
@@ -4108,6 +4240,23 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
                 "%s-%02x%02x%02x%02x~",image->filename,key_bytes[0],
                 key_bytes[1],key_bytes[2],key_bytes[3]);
               key_info=DestroyStringInfo(key_info);
+              /*
+                Do not let WriteImages() expand the filename (e.g. image%d.png).
+              */
+              if ((GetNextImageInList(image) != (Image *) NULL) ||
+                  (InterpretImageFilename(image_info,image,backup_filename,0,
+                   expand_filename,exception) == 0) ||
+                  (strcmp(expand_filename,backup_filename) != 0))
+                {
+                  q=backup_filename+strlen(backup_filename)-1;
+                  for ( ; q >= backup_filename; q--)
+                  {
+                    if (IsBasenameSeparator(*q) != MagickFalse)
+                      break;
+                    if (*q == '%')
+                      *q='_';
+                  }
+                }
               file=open_utf8(backup_filename,O_RDWR | O_CLOEXEC | O_CREAT | O_EXCL | O_BINARY | O_NOFOLLOW,S_MODE);
               if ((file >= 0) || (errno != EEXIST))
                 break;
@@ -4146,6 +4295,15 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
                   else
                     (void) FormatLocaleString(output_filename,MagickPathExtent,
                       "%s:%s",output_format,backup_filename);
+                  if (IsMultipartImage(image_info,clone_image,output_filename) != MagickFalse)
+                    {
+                      /*
+                        Each frame is written to its own file.
+                      */
+                      (void) remove_utf8(backup_filename);
+                      *backup_filename='\0';
+                      *output_filename='\0';
+                    }
                 }
               status&=(MagickStatusType) WriteImages(image_info,clone_image,
                 (*output_filename != '\0') ? output_filename :
@@ -4153,6 +4311,22 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
               clone_image=DestroyImageList(clone_image);
             }
         }
+        if ((status != MagickFalse) && (*backup_filename != '\0'))
+          {
+            struct stat
+              attributes;
+
+            /*
+              Do not replace the original with an empty file.
+            */
+            if ((stat_utf8(backup_filename,&attributes) != 0) ||
+                (attributes.st_size == 0))
+              {
+                (void) ThrowMagickException(exception,GetMagickModule(),
+                  FileOpenError,"UnableToWriteFile","`%s'",image->filename);
+                status=MagickFalse;
+              }
+          }
         if (status != MagickFalse)
           {
             MagickBooleanType
@@ -4180,6 +4354,8 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
               {
                 if (rename_utf8(backup_filename,image->filename) != 0)
                   {
+                    (void) ThrowMagickException(exception,GetMagickModule(),
+                      FileOpenError,"UnableToWriteFile","`%s'",image->filename);
                     (void) remove_utf8(backup_filename);
                     status=MagickFalse;
                   }
@@ -4189,6 +4365,7 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
           if (*backup_filename != '\0')
             (void) remove_utf8(backup_filename);
         RemoveAllImageStack();
+        FinalizeMogrifyFile();
         continue;
       }
     pend=image != (Image *) NULL ? MagickTrue : MagickFalse;
@@ -4223,6 +4400,8 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
               ThrowMogrifyInvalidArgumentException(option,argv[i]);
             break;
           }
+        if (LocaleCompare("adjoin",option+1) == 0)
+          break;
         if (LocaleCompare("affine",option+1) == 0)
           {
             if (*option == '+')
@@ -4549,6 +4728,13 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
               ThrowMogrifyException(OptionError,"MissingArgument",option);
             break;
           }
+        if (LocaleCompare("clip-path",option+1) == 0)
+          {
+            i++;
+            if (i == (ssize_t) argc)
+              ThrowMogrifyException(OptionError,"MissingArgument",option);
+            break;
+          }
         if (LocaleCompare("clut",option+1) == 0)
           break;
         if (LocaleCompare("coalesce",option+1) == 0)
@@ -4622,7 +4808,7 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
             ssize_t
               colorspace;
 
-            if (*option == '+')
+            if (*option == '-')
               break;
             i++;
             if (i == (ssize_t) argc)
@@ -5474,6 +5660,15 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
                 argv[i]);
             break;
           }
+        if (LocaleCompare("interpolative-resize",option+1) == 0)
+          {
+            i++;
+            if (i == (ssize_t) argc)
+              ThrowMogrifyException(OptionError,"MissingArgument",option);
+            if (IsGeometry(argv[i]) == MagickFalse)
+              ThrowMogrifyInvalidArgumentException(option,argv[i]);
+            break;
+          }
         if (LocaleCompare("interword-spacing",option+1) == 0)
           {
             if (*option == '+')
@@ -5604,6 +5799,15 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
               ThrowMogrifyInvalidArgumentException(option,argv[i]);
             break;
           }
+        if (LocaleCompare("linear-stretch",option+1) == 0)
+          {
+            i++;
+            if (i == (ssize_t) argc)
+              ThrowMogrifyException(OptionError,"MissingArgument",option);
+            if (IsGeometry(argv[i]) == MagickFalse)
+              ThrowMogrifyInvalidArgumentException(option,argv[i]);
+            break;
+          }
         if (LocaleCompare("liquid-rescale",option+1) == 0)
           {
             i++;
@@ -5630,6 +5834,15 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
               argv+j,exception);
             DestroyMogrify();
             return(status == 0 ? MagickFalse : MagickTrue);
+          }
+        if (LocaleCompare("local-contrast",option+1) == 0)
+          {
+            i++;
+            if (i == (ssize_t) argc)
+              ThrowMogrifyException(OptionError,"MissingArgument",option);
+            if (IsGeometry(argv[i]) == MagickFalse)
+              ThrowMogrifyInvalidArgumentException(option,argv[i]);
+            break;
           }
         if (LocaleCompare("log",option+1) == 0)
           {
@@ -6176,6 +6389,17 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
             respect_parentheses=(*option == '-') ? MagickTrue : MagickFalse;
             break;
           }
+        if (LocaleCompare("retinex",option+1) == 0)
+          {
+            if (*option == '+')
+              break;
+            i++;
+            if (i == (ssize_t) argc)
+              ThrowMogrifyException(OptionError,"MissingArgument",option);
+            if (IsGeometry(argv[i]) == MagickFalse)
+              ThrowMogrifyInvalidArgumentException(option,argv[i]);
+            break;
+          }
         if (LocaleCompare("reverse",option+1) == 0)
           break;
         if (LocaleCompare("roll",option+1) == 0)
@@ -6389,7 +6613,6 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
               ThrowMogrifyException(OptionError,"MissingArgument",option);
             if (IsGeometry(argv[i]) == MagickFalse)
               ThrowMogrifyInvalidArgumentException(option,argv[i]);
-            i++;
             break;
           }
         if (LocaleCompare("solarize",option+1) == 0)
@@ -6404,6 +6627,8 @@ WandExport MagickBooleanType MogrifyImageCommand(ImageInfo *image_info,
             break;
           }
         if (LocaleCompare("sort",option+1) == 0)
+          break;
+        if (LocaleCompare("sort-pixels",option+1) == 0)
           break;
         if (LocaleCompare("sparse-color",option+1) == 0)
           {
@@ -7026,6 +7251,8 @@ WandExport MagickBooleanType MogrifyImageInfo(ImageInfo *image_info,
             MagickSizeType
               limit;
 
+            if (*option == '+')
+              break;
             limit=MagickResourceInfinity;
             if (LocaleCompare("unlimited",argv[i+1]) != 0)
               {
@@ -7296,6 +7523,11 @@ WandExport MagickBooleanType MogrifyImageInfo(ImageInfo *image_info,
           }
         if (LocaleCompare("format",option+1) == 0)
           {
+            if (*option == '+')
+              {
+                (void) DeleteImageOption(image_info,option+1);
+                break;
+              }
             (void) SetImageOption(image_info,option+1,argv[i+1]);
             break;
           }
@@ -7470,6 +7702,8 @@ WandExport MagickBooleanType MogrifyImageInfo(ImageInfo *image_info,
             ssize_t
               list;
 
+            if (*option == '+')
+              break;
             /*
               Display configuration list.
             */
@@ -7595,7 +7829,7 @@ WandExport MagickBooleanType MogrifyImageInfo(ImageInfo *image_info,
           {
             if (*option == '+')
               {
-                (void) SetImageOption(image_info,option+1,argv[i+1]);
+                (void) DeleteImageOption(image_info,option+1);
                 (void) QueryColorCompliance(MogrifyAlphaColor,AllCompliance,
                   &image_info->matte_color,exception);
                 break;
@@ -7615,8 +7849,8 @@ WandExport MagickBooleanType MogrifyImageInfo(ImageInfo *image_info,
           }
         if (LocaleCompare("monitor",option+1) == 0)
           {
-            (void) SetImageInfoProgressMonitor(image_info,MonitorProgress,
-              (void *) NULL);
+            (void) SetImageInfoProgressMonitor(image_info,*option == '-' ?
+              MonitorProgress : (MagickProgressMonitor) NULL,(void *) NULL);
             break;
           }
         if (LocaleCompare("monochrome",option+1) == 0)
@@ -7699,6 +7933,11 @@ WandExport MagickBooleanType MogrifyImageInfo(ImageInfo *image_info,
           }
         if (LocaleCompare("precision",option+1) == 0)
           {
+            if (*option == '+')
+              {
+                (void) SetMagickPrecision(-1);
+                break;
+              }
             (void) SetMagickPrecision(StringToInteger(argv[i+1]));
             break;
           }
@@ -7726,18 +7965,25 @@ WandExport MagickBooleanType MogrifyImageInfo(ImageInfo *image_info,
             static WarningHandler
               warning_handler = (WarningHandler) NULL;
 
+            WarningHandler
+              handler;
+
             if (*option == '+')
               {
                 /*
                   Restore error or warning messages.
                 */
-                warning_handler=SetWarningHandler(warning_handler);
+                if (warning_handler != (WarningHandler) NULL)
+                  (void) SetWarningHandler(warning_handler);
                 break;
               }
             /*
-              Suppress error or warning messages.
+              Suppress error or warning messages.  This option is processed more
+              than once per command, do not lose the original handler.
             */
-            warning_handler=SetWarningHandler((WarningHandler) NULL);
+            handler=SetWarningHandler((WarningHandler) NULL);
+            if (handler != (WarningHandler) NULL)
+              warning_handler=handler;
             break;
           }
         break;
@@ -8102,7 +8348,6 @@ WandExport MagickBooleanType MogrifyImageList(ImageInfo *image_info,
                   exception);
                 break;
               }
-            i++;
             break;
           }
         if (LocaleCompare("append",option+1) == 0)
@@ -8748,6 +8993,11 @@ WandExport MagickBooleanType MogrifyImageList(ImageInfo *image_info,
           }
         if (LocaleCompare("interpolate",option+1) == 0)
           {
+            if (*option == '+')
+              {
+                interpolate_method=UndefinedInterpolatePixel;
+                break;
+              }
             interpolate_method=(PixelInterpolateMethod) ParseCommandOption(
               MagickInterpolateOptions,MagickFalse,argv[i+1]);
             break;
@@ -8934,7 +9184,6 @@ WandExport MagickBooleanType MogrifyImageList(ImageInfo *image_info,
                   exception);
                 break;
               }
-            i++;
             break;
           }
         if (LocaleCompare("maximum",option+1) == 0)
@@ -9401,6 +9650,8 @@ WandExport MagickBooleanType MogrifyImages(ImageInfo *image_info,
   if (post == MagickFalse)
     status&=(MagickStatusType) MogrifyImageList(image_info,argc,argv,images,
       exception);
+  if (*images == (Image *) NULL)
+    return(status != 0 ? MagickTrue : MagickFalse);
   /*
     For each image, process simple single image operators
   */

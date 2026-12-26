@@ -18,7 +18,7 @@
 #
 . ./common.shi
 . ${srcdir}/tests/common.shi
-echo "1..10"
+echo "1..14"
 
 # epoch() honors the UTC offset of the date-time, whatever the local time
 # zone. 2025-03-04T17:47:00 UTC is 1741110420 seconds since the Unix epoch.
@@ -34,6 +34,8 @@ do
 done
 
 # date:modify is written in UTC, so its epoch() does not depend on TZ.
+# SOURCE_DATE_EPOCH omits date:modify for reproducible builds, so clear it.
+( unset SOURCE_DATE_EPOCH
 ${MAGICK} -size 1x1 xc:white fx_epoch_out.miff &&
   utc=$(TZ=UTC0 ${MAGICK} fx_epoch_out.miff -precision 16 \
     -format '%[fx:epoch(%[date:modify])]' info:) &&
@@ -43,6 +45,7 @@ ${MAGICK} -size 1x1 xc:white fx_epoch_out.miff &&
     echo "not ok"
     echo "# date:modify: TZ=UTC0 gave '$utc', TZ=XXX-5:30 gave '$local'"
   }
+)
 rm -f fx_epoch_out.miff
 
 # A color constant gives its own alpha and black, not its red value.
@@ -68,4 +71,11 @@ check "while() with if() body" "$actual" "305"
 # Binary prefix Ki.
 actual=$(${MAGICK} xc: -format '%[fx:1Ki]' info:)
 check "1Ki" "$actual" "1024"
+
+# gcd() is never negative, whatever the signs of its arguments.
+for args in "-4,6:2" "4,-6:2" "-4,-6:2" "0,-5:5"
+do
+  actual=$(${MAGICK} xc: -format "%[fx:gcd(${args%:*})]" info:)
+  check "gcd(${args%:*})" "$actual" "${args#*:}"
+done
 :

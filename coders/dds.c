@@ -3149,13 +3149,10 @@ static Image *ReadDDSImage(const ImageInfo *image_info,ExceptionInfo *exception)
 
   if ((dds_info.width == 0) || (dds_info.height == 0))
     ThrowReaderException(CorruptImageError,"ImproperImageHeader");
-
   if ((num_images == 0) || (num_images > GetBlobSize(image)))
     ThrowReaderException(CorruptImageError,"ImproperImageHeader");
-
   if (AcquireMagickResource(ListLengthResource,num_images) == MagickFalse)
     ThrowReaderException(ResourceLimitError,"ListLengthExceedsLimit");
-
   option=GetImageOption(image_info,"dds:skip-mipmaps");
   if (IsStringFalse(option) != MagickFalse)
     read_mipmaps=MagickTrue;
@@ -3187,6 +3184,32 @@ static Image *ReadDDSImage(const ImageInfo *image_info,ExceptionInfo *exception)
     image->depth=8;
     if (image_info->ping != MagickFalse)
       continue;
+    {
+      MagickSizeType
+        available;
+
+      if (GetBlobRemainingSize(image,&available) != MagickFalse)
+        {
+          if (compression == NoCompression)
+            {
+              if ((MagickSizeType) image->rows > (available/image->columns))
+                ThrowReaderException(CorruptImageError,"InsufficientImageDataInFile");
+            }
+          else
+            {
+              MagickSizeType
+                block_size,
+                blocks_x,
+                blocks_y;
+
+              block_size=(compression == DXT1Compression) ? 8UL : 16UL;
+              blocks_x=(((MagickSizeType) image->columns-1)/4)+1;
+              blocks_y=(((MagickSizeType) image->rows-1)/4)+1;
+              if (blocks_y > ((available/block_size)/blocks_x))
+                ThrowReaderException(CorruptImageError,"InsufficientImageDataInFile");
+            }
+        }
+    }
     status=SetImageExtent(image,image->columns,image->rows,exception);
     if (status == MagickFalse)
       return(DestroyImageList(image));
@@ -4572,7 +4595,7 @@ static MagickBooleanType WriteDDSImage(const ImageInfo *image_info,
     (void) TransformImageColorspace(image,sRGBColorspace,exception);
   pixelFormat=DDPF_FOURCC;
   compression=FOURCC_DXT5;
-  if ((image->alpha_trait & BlendPixelTrait) == 0)
+  if (image->alpha_trait == UndefinedPixelTrait)
     compression=FOURCC_DXT1;
   if ((LocaleCompare(image_info->magick,"dxt1") == 0) ||
       (image_info->compression == DXT1Compression))

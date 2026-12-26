@@ -633,7 +633,10 @@ MagickPrivate char *FileToXML(const char *filename,const size_t extent)
       xml[length]='\0';
       return(xml);
     }
-  length=(size_t) MagickMin(offset,(MagickOffsetType) extent);
+  /*
+    Compare as unsigned: an extent of ~0UL (no limit) is -1 when signed.
+  */
+  length=(size_t) MagickMin((MagickSizeType) offset,(MagickSizeType) extent);
   xml=(char *) NULL;
   if (~length >= (MagickPathExtent-1))
     xml=(char *) AcquireQuantumMemory(length+MagickPathExtent,sizeof(*xml));
@@ -1796,7 +1799,26 @@ MagickExport XMLTreeInfo *NewXMLTree(const char *xml,ExceptionInfo *exception)
         else
           {
             while ((*p != '\0') && (*p != '/') && (*p != '>'))
+            {
+              if ((*p == '"') || (*p == '\''))
+                {
+                  /*
+                    Delimiters inside quoted attributes do not end a tag,
+                    even when its contents are being skipped.
+                  */
+                  c=(*p++);
+                  while ((*p != '\0') && (*p != c))
+                    p++;
+                  if (*p == '\0')
+                    {
+                      (void) ThrowMagickException(exception,GetMagickModule(),
+                        OptionWarning,"ParseError","missing %c",c);
+                      utf8=DestroyString(utf8);
+                      return(&root->root);
+                    }
+                }
               p++;
+            }
           }
         if (*p == '/')
           {

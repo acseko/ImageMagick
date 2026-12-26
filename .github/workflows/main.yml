@@ -83,14 +83,14 @@ jobs:
         run: |
           set -e
           export HOMEBREW_NO_AUTO_UPDATE=1
-          brew install automake fftw flif jbigkit libraqm librsvg libtool libxml2 pango
+          brew install automake fftw jbigkit libraqm librsvg libtool libxml2 pango
 
       - name: Configure ImageMagick
         run: |
           export CFLAGS="-Wall -Wextra -Werror -Wdeclaration-after-statement -Wno-deprecated-declarations -Wno-incompatible-library-redeclaration -Wno-incompatible-pointer-types-discards-qualifiers -Wno-missing-declarations -Wno-unused-function -Wno-unused-parameter"
           export LDFLAGS=$(pkg-config --libs libjpeg)
           autoreconf -fiv
-          ./configure --with-quantum-depth=16 --enable-hdri=no --without-perl --with-fftw --with-flif --with-rsvg
+          ./configure --with-quantum-depth=16 --enable-hdri=no --without-perl --with-fftw --with-rsvg
 
       - name: Build ImageMagick
         run: |
@@ -156,7 +156,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c #v2.34.0
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e #v2.35.0
         with:
           msystem: ucrt64
           install: mingw-w64-ucrt-x86_64-toolchain base-devel binutils

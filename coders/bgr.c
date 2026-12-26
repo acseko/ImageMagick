@@ -116,6 +116,7 @@ static Image *ReadBGRImage(const ImageInfo *image_info,ExceptionInfo *exception)
     *quantum_info;
 
   QuantumType
+    alpha_type = AlphaQuantum,
     quantum_type;
 
   ssize_t
@@ -299,7 +300,7 @@ static Image *ReadBGRImage(const ImageInfo *image_info,ExceptionInfo *exception)
       }
       case LineInterlace:
       {
-        static QuantumType
+        QuantumType
           quantum_types[4] =
           {
             BlueQuantum,
@@ -314,6 +315,8 @@ static Image *ReadBGRImage(const ImageInfo *image_info,ExceptionInfo *exception)
         /*
           Line interlacing:  BBB...GGG...RRR...RRR...GGG...BBB...
         */
+        if (LocaleCompare(image_info->magick,"BGRO") == 0)
+          quantum_types[3]=OpacityQuantum;
         if (scene == 0)
           {
             length=GetQuantumExtent(canvas_image,quantum_info,RedQuantum);
@@ -379,7 +382,7 @@ static Image *ReadBGRImage(const ImageInfo *image_info,ExceptionInfo *exception)
                     }
                     case OpacityQuantum:
                     {
-                      SetPixelAlpha(image,GetPixelAlpha(canvas_image,p),q);
+                      SetPixelOpacity(image,GetPixelOpacity(canvas_image,p),q);
                       break;
                     }
                     case AlphaQuantum:
@@ -595,6 +598,8 @@ static Image *ReadBGRImage(const ImageInfo *image_info,ExceptionInfo *exception)
           }
         if (image->alpha_trait != UndefinedPixelTrait)
           {
+            alpha_type=(LocaleCompare(image_info->magick,"BGRO") == 0) ?
+              OpacityQuantum : AlphaQuantum;
             for (y=0; y < (ssize_t) image->extract_info.height; y++)
             {
               const Quantum
@@ -618,7 +623,7 @@ static Image *ReadBGRImage(const ImageInfo *image_info,ExceptionInfo *exception)
               if (q == (Quantum *) NULL)
                 break;
               length=ImportQuantumPixels(canvas_image,(CacheView *) NULL,
-                quantum_info,AlphaQuantum,(unsigned char *) stream,exception);
+                quantum_info,alpha_type,(unsigned char *) stream,exception);
               if (SyncAuthenticPixels(canvas_image,exception) == MagickFalse)
                 break;
               if (((y-image->extract_info.y) >= 0) &&
@@ -634,7 +639,10 @@ static Image *ReadBGRImage(const ImageInfo *image_info,ExceptionInfo *exception)
                     break;
                   for (x=0; x < columns; x++)
                   {
-                    SetPixelAlpha(image,GetPixelAlpha(canvas_image,p),q);
+                    if (alpha_type == OpacityQuantum)
+                      SetPixelOpacity(image,GetPixelOpacity(canvas_image,p),q);
+                    else
+                      SetPixelAlpha(image,GetPixelAlpha(canvas_image,p),q);
                     p+=(ptrdiff_t) GetPixelChannels(canvas_image);
                     q+=(ptrdiff_t) GetPixelChannels(image);
                   }
@@ -902,7 +910,9 @@ static Image *ReadBGRImage(const ImageInfo *image_info,ExceptionInfo *exception)
             status=OpenBlob(image_info,image,ReadBinaryBlobMode,exception);
             if (status == MagickFalse)
               break;
-            length=GetQuantumExtent(canvas_image,quantum_info,AlphaQuantum);
+            alpha_type=(LocaleCompare(image_info->magick,"BGRO") == 0) ?
+              OpacityQuantum : AlphaQuantum;
+            length=GetQuantumExtent(canvas_image,quantum_info,alpha_type);
             for (i=0; i < (ssize_t) scene; i++)
             {
               for (y=0; y < (ssize_t) image->extract_info.height; y++)
@@ -938,7 +948,7 @@ static Image *ReadBGRImage(const ImageInfo *image_info,ExceptionInfo *exception)
               if (q == (Quantum *) NULL)
                 break;
               length=ImportQuantumPixels(canvas_image,(CacheView *) NULL,
-                quantum_info,AlphaQuantum,(unsigned char *) stream,exception);
+                quantum_info,alpha_type,(unsigned char *) stream,exception);
               if (SyncAuthenticPixels(canvas_image,exception) == MagickFalse)
                 break;
               if (((y-image->extract_info.y) >= 0) &&
@@ -953,7 +963,10 @@ static Image *ReadBGRImage(const ImageInfo *image_info,ExceptionInfo *exception)
                     break;
                   for (x=0; x < columns; x++)
                   {
-                    SetPixelAlpha(image,GetPixelAlpha(canvas_image,p),q);
+                    if (alpha_type == OpacityQuantum)
+                      SetPixelOpacity(image,GetPixelOpacity(canvas_image,p),q);
+                    else
+                      SetPixelAlpha(image,GetPixelAlpha(canvas_image,p),q);
                     p+=(ptrdiff_t) GetPixelChannels(canvas_image);
                     q+=(ptrdiff_t) GetPixelChannels(image);
                   }
@@ -1130,6 +1143,9 @@ ModuleExport void UnregisterBGRImage(void)
 static MagickBooleanType WriteBGRImage(const ImageInfo *image_info,Image *image,
   ExceptionInfo *exception)
 {
+  InterlaceType
+    interlace;
+
   MagickBooleanType
     has_alpha,
     status = MagickTrue;
@@ -1141,6 +1157,7 @@ static MagickBooleanType WriteBGRImage(const ImageInfo *image_info,Image *image,
     *quantum_info;
 
   QuantumType
+    alpha_type = AlphaQuantum,
     quantum_type;
 
   size_t
@@ -1165,7 +1182,18 @@ static MagickBooleanType WriteBGRImage(const ImageInfo *image_info,Image *image,
   assert(exception->signature == MagickCoreSignature);
   if (IsEventLogging() != MagickFalse)
     (void) LogMagickEvent(TraceEvent,GetMagickModule(),"%s",image->filename);
-  if (image_info->interlace != PartitionInterlace)
+  interlace=image_info->interlace;
+  if ((interlace == PartitionInterlace) && (image_info->blob != (void *) NULL))
+    {
+      /*
+        An in-memory blob is a single buffer and cannot be partitioned into one
+        file per plane.  Reopening it for each plane reattaches
+        image_info->blob, which is stale once the blob has been resized.  Open
+        the blob once and write the planes contiguously instead.
+      */
+      interlace=PlaneInterlace;
+    }
+  if (interlace != PartitionInterlace)
     {
       /*
         Open output image file.
@@ -1178,7 +1206,10 @@ static MagickBooleanType WriteBGRImage(const ImageInfo *image_info,Image *image,
   if (LocaleCompare(image_info->magick,"BGRA") == 0)
     quantum_type=BGRAQuantum;
   if (LocaleCompare(image_info->magick,"BGRO") == 0)
-    quantum_type=BGROQuantum;
+    {
+      quantum_type=BGROQuantum;
+      alpha_type=OpacityQuantum;
+    }
   has_alpha=(MagickBooleanType) (quantum_type != BGRQuantum);
   scene=0;
   number_scenes=GetImageListLength(image);
@@ -1200,7 +1231,7 @@ static MagickBooleanType WriteBGRImage(const ImageInfo *image_info,Image *image,
     if (quantum_info == (QuantumInfo *) NULL)
       ThrowWriterException(ResourceLimitError,"MemoryAllocationFailed");
     pixels=(unsigned char *) GetQuantumPixels(quantum_info);
-    switch (image_info->interlace)
+    switch (interlace)
     {
       case NoInterlace:
       default:
@@ -1274,7 +1305,7 @@ static MagickBooleanType WriteBGRImage(const ImageInfo *image_info,Image *image,
           if (has_alpha != MagickFalse)
             {
               length=ExportQuantumPixels(image,(CacheView *) NULL,quantum_info,
-                AlphaQuantum,pixels,exception);
+                alpha_type,pixels,exception);
               count=WriteBlob(image,length,pixels);
               if (count != (ssize_t) length)
                 {
@@ -1383,7 +1414,7 @@ static MagickBooleanType WriteBGRImage(const ImageInfo *image_info,Image *image,
               if (p == (const Quantum *) NULL)
                 break;
               length=ExportQuantumPixels(image,(CacheView *) NULL,quantum_info,
-                AlphaQuantum,pixels,exception);
+                alpha_type,pixels,exception);
               count=WriteBlob(image,length,pixels);
               if (count != (ssize_t) length)
                 {
@@ -1535,7 +1566,7 @@ static MagickBooleanType WriteBGRImage(const ImageInfo *image_info,Image *image,
               if (p == (const Quantum *) NULL)
                 break;
               length=ExportQuantumPixels(image,(CacheView *) NULL,quantum_info,
-                AlphaQuantum,pixels,exception);
+                alpha_type,pixels,exception);
               count=WriteBlob(image,length,pixels);
               if (count != (ssize_t) length)
                 {
@@ -1568,7 +1599,7 @@ static MagickBooleanType WriteBGRImage(const ImageInfo *image_info,Image *image,
     }
     quantum_info=DestroyQuantumInfo(quantum_info);
     if ((status == MagickFalse) &&
-        (image_info->interlace == PartitionInterlace))
+        (interlace == PartitionInterlace))
       {
         (void) CloseBlob(image);
         (void) CopyMagickString(image->filename,image_info->filename,

@@ -301,6 +301,11 @@ static int ReadSingleWEBPImage(const ImageInfo *image_info,Image *image,
     {
       image->columns=canvas_width;
       image->rows=canvas_height;
+      /*
+        The canvas outside of the first frame is transparent.
+      */
+      if ((image_width != canvas_width) || (image_height != canvas_height))
+        image->alpha_trait=BlendPixelTrait;
     }
   if (webp_status != VP8_STATUS_OK)
     return(webp_status);
@@ -369,62 +374,75 @@ static int ReadSingleWEBPImage(const ImageInfo *image_info,Image *image,
       break;
   }
   WebPFreeDecBuffer(webp_image);
-#if defined(MAGICKCORE_WEBPMUX_DELEGATE)
-  {
-    StringInfo
-      *profile;
-
-    uint32_t
-      webp_flags = 0;
-
-    WebPData
-     chunk,
-     content;
-
-    WebPMux
-      *mux;
-
-    /*
-      Extract any profiles:
-      https://developers.google.com/speed/webp/docs/container-api.
-    */
-    content.bytes=stream;
-    content.size=length;
-    mux=WebPMuxCreate(&content,0);
-    (void) memset(&chunk,0,sizeof(chunk));
-    (void) WebPMuxGetFeatures(mux,&webp_flags);
-    if ((webp_flags & ICCP_FLAG) &&
-        (WebPMuxGetChunk(mux,"ICCP",&chunk) == WEBP_MUX_OK))
-      if (chunk.size != 0)
-        {
-          profile=BlobToProfileStringInfo("icc",chunk.bytes,chunk.size,
-            exception);
-          (void) SetImageProfilePrivate(image,profile,exception);
-        }
-    if ((webp_flags & EXIF_FLAG) &&
-        (WebPMuxGetChunk(mux,"EXIF",&chunk) == WEBP_MUX_OK))
-      if (chunk.size != 0)
-        {
-          profile=BlobToProfileStringInfo("exif",chunk.bytes,chunk.size,
-            exception);
-          (void) SetImageProfilePrivate(image,profile,exception);
-        }
-    if (((webp_flags & XMP_FLAG) &&
-         (WebPMuxGetChunk(mux,"XMP ",&chunk) == WEBP_MUX_OK)) ||
-         (WebPMuxGetChunk(mux,"XMP\0",&chunk) == WEBP_MUX_OK))
-      if (chunk.size != 0)
-        {
-          profile=BlobToProfileStringInfo("xmp",chunk.bytes,chunk.size,
-            exception);
-          (void) SetImageProfilePrivate(image,profile,exception);
-        }
-    WebPMuxDelete(mux);
-  }
-#endif
   return(webp_status);
 }
 
 #if defined(MAGICKCORE_WEBPMUX_DELEGATE)
+static void ReadWEBPImageProfiles(Image *images,const uint8_t *stream,
+  const size_t length,ExceptionInfo *exception)
+{
+  Image
+    *next;
+
+  StringInfo
+    *profile;
+
+  uint32_t
+    webp_flags = 0;
+
+  WebPData
+    chunk,
+    content;
+
+  WebPMux
+    *mux;
+
+  /*
+    Extract any profiles, they are stored in the container rather than in the
+    individual frames:
+    https://developers.google.com/speed/webp/docs/container-api.
+  */
+  content.bytes=stream;
+  content.size=length;
+  mux=WebPMuxCreate(&content,0);
+  if (mux == (WebPMux *) NULL)
+    return;
+  (void) memset(&chunk,0,sizeof(chunk));
+  (void) WebPMuxGetFeatures(mux,&webp_flags);
+  if ((webp_flags & ICCP_FLAG) &&
+      (WebPMuxGetChunk(mux,"ICCP",&chunk) == WEBP_MUX_OK))
+    if (chunk.size != 0)
+      {
+        profile=BlobToProfileStringInfo("icc",chunk.bytes,chunk.size,
+          exception);
+        (void) SetImageProfilePrivate(images,profile,exception);
+      }
+  if ((webp_flags & EXIF_FLAG) &&
+      (WebPMuxGetChunk(mux,"EXIF",&chunk) == WEBP_MUX_OK))
+    if (chunk.size != 0)
+      {
+        profile=BlobToProfileStringInfo("exif",chunk.bytes,chunk.size,
+          exception);
+        (void) SetImageProfilePrivate(images,profile,exception);
+      }
+  if (((webp_flags & XMP_FLAG) &&
+       (WebPMuxGetChunk(mux,"XMP ",&chunk) == WEBP_MUX_OK)) ||
+       (WebPMuxGetChunk(mux,"XMP\0",&chunk) == WEBP_MUX_OK))
+    if (chunk.size != 0)
+      {
+        profile=BlobToProfileStringInfo("xmp",chunk.bytes,chunk.size,
+          exception);
+        (void) SetImageProfilePrivate(images,profile,exception);
+      }
+  WebPMuxDelete(mux);
+  /*
+    The profiles apply to every frame of an animation.
+  */
+  next=GetNextImageInList(images);
+  for ( ; next != (Image *) NULL; next=GetNextImageInList(next))
+    (void) CloneImageProfiles(next,images);
+}
+
 static int ReadAnimatedWEBPImage(const ImageInfo *image_info,Image *image,
   uint8_t *stream,size_t length,WebPDecoderConfig *configure,
   ExceptionInfo *exception)
@@ -629,6 +647,10 @@ static Image *ReadWEBPImage(const ImageInfo *image_info,
       webp_status=ReadSingleWEBPImage(image_info,image,stream,length,
         &configure,exception,MagickFalse);
     }
+#if defined(MAGICKCORE_WEBPMUX_DELEGATE)
+    if ((webp_status == VP8_STATUS_OK) && (image_info->ping == MagickFalse))
+      ReadWEBPImageProfiles(image,stream,length,exception);
+#endif
   }
 
   if (webp_status != VP8_STATUS_OK)
@@ -953,6 +975,44 @@ static void *WebPDestroyMemoryInfo(void *memory_info)
   return((void *) RelinquishVirtualMemory((MemoryInfo *) memory_info));
 }
 
+static MagickBooleanType IsOverlayFrame(const Image *previous,
+  const Image *image,ExceptionInfo *exception)
+{
+  const Quantum
+    *p,
+    *q;
+
+  ssize_t
+    x,
+    y;
+
+  if (previous->dispose == PreviousDispose)
+    return(MagickTrue);
+  if ((previous->dispose != NoneDispose) &&
+      ((previous->dispose != UndefinedDispose) ||
+       (LocaleCompare(image->magick,"GIF") != 0) ||
+       (LocaleCompare(image->magick_filename,previous->magick_filename) != 0)))
+    return(MagickFalse);
+  if (image->alpha_trait == UndefinedPixelTrait)
+    return(MagickFalse);
+  for (y=0; y < (ssize_t) image->rows; y++)
+  {
+    p=GetVirtualPixels(previous,0,y,previous->columns,1,exception);
+    q=GetVirtualPixels(image,0,y,image->columns,1,exception);
+    if ((p == (const Quantum *) NULL) || (q == (const Quantum *) NULL))
+      break;
+    for (x=0; x < (ssize_t) image->columns; x++)
+    {
+      if ((GetPixelAlpha(previous,p) >= (Quantum) (QuantumRange/2)) &&
+          (GetPixelAlpha(image,q) <= (Quantum) TransparentAlpha))
+        return(MagickTrue);
+      p+=(ptrdiff_t) GetPixelChannels(previous);
+      q+=(ptrdiff_t) GetPixelChannels(image);
+    }
+  }
+  return(MagickFalse);
+}
+
 static MagickBooleanType WriteAnimatedWEBPImage(const ImageInfo *image_info,
   Image *image,const WebPConfig *configure,WebPData *webp_data,
   ExceptionInfo *exception)
@@ -992,7 +1052,11 @@ static MagickBooleanType WriteAnimatedWEBPImage(const ImageInfo *image_info,
   enc_options.kmax = configure->lossless ? 17 : 5;
   enc=WebPAnimEncoderNew((int) image->columns,(int) image->rows,&enc_options);
   if (enc == (WebPAnimEncoder*) NULL)
-    return(MagickFalse);
+    {
+      (void) ThrowMagickException(exception,GetMagickModule(),
+        ResourceLimitError,"MemoryAllocationFailed","`%s'",image->filename);
+      return(MagickFalse);
+    }
   status=MagickTrue;
   effective_delta=0;
   frame_timestamp=0;
@@ -1024,7 +1088,7 @@ static MagickBooleanType WriteAnimatedWEBPImage(const ImageInfo *image_info,
     if (status == MagickFalse)
       break;
     effective_delta=(size_t) CastDoubleToSizeT((double) frame->delay*1000.0*
-      MagickSafeReciprocal((double) frame->ticks_per_second));
+      MagickSafeReciprocal((double) frame->ticks_per_second)+0.5);
     if (effective_delta < 10)
       {
         /*
@@ -1040,7 +1104,7 @@ static MagickBooleanType WriteAnimatedWEBPImage(const ImageInfo *image_info,
 
             previous_delta=(size_t) CastDoubleToSizeT(
               (double) frame->previous->delay*1000.0*MagickSafeReciprocal(
-              (double) frame->previous->ticks_per_second));
+              (double) frame->previous->ticks_per_second)+0.5);
             if (previous_delta >= 10)
               effective_delta=previous_delta;
           }
@@ -1225,9 +1289,9 @@ static MagickBooleanType WriteWEBPImage(const ImageInfo *image_info,
     ThrowWriterException(ResourceLimitError,"UnableToEncodeImageFile");
   if (image->quality != UndefinedCompressionQuality)
     {
-      configure.quality=(float) image->quality;
+      configure.quality=(float) MagickMin(image->quality,100);
 #if WEBP_ENCODER_ABI_VERSION >= 0x020e
-      configure.near_lossless=(int) image->quality;
+      configure.near_lossless=(int) MagickMin(image->quality,100);
 #endif
     }
   if (image->quality >= 100)
@@ -1306,7 +1370,11 @@ static MagickBooleanType WriteWEBPImage(const ImageInfo *image_info,
 
         while(next != (Image *) NULL)
         {
-          if ((next->rows != image->rows) || (next->columns != image->columns))
+          if ((next->rows != image->rows) ||
+              (next->columns != image->columns) ||
+              (next->page.x != image->page.x) ||
+              (next->page.y != image->page.y) ||
+              (IsOverlayFrame(next->previous,next,exception) != MagickFalse))
             {
               coalesce_image=CoalesceImages(image,exception);
               if (coalesce_image == (Image *) NULL)
