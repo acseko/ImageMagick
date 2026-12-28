@@ -1,0 +1,545 @@
+#!/bin/sh
+#
+#  Copyright 1999 ImageMagick Studio LLC, a non-profit organization
+#  dedicated to making software imaging solutions freely available.
+#
+#  You may not use this file except in compliance with the License.  You may
+#  obtain a copy of the License at
+#
+#    https://imagemagick.org/license/
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+#
+#  Regression tests for pre-allocation blob-size validation in image readers.
+#
+. ./common.shi
+. ${srcdir}/tests/common.shi
+echo "1..39"
+
+zeros()
+{
+  dd if=/dev/zero bs=1 count=$1 2>/dev/null
+}
+
+LIMITS="-limit memory 8MiB -limit map 8MiB -limit disk 8MiB"
+
+check_reject()
+{
+  num=$1
+  label=$2
+  shift 2
+  error=`LC_ALL=C ${MAGICK} $LIMITS "$@" null: 2>&1`
+  status=$?
+  case "$status:$error" in
+    0:*|*PixelCache*|*CacheResources*)
+      echo "not ok $num - $label"
+      echo "# status=$status error=$error"
+      ;;
+    *InsufficientImageDataInFile*|*"insufficient image data"*)
+      echo "ok $num - $label"
+      ;;
+    *)
+      echo "not ok $num - $label"
+      echo "# status=$status error=$error"
+      ;;
+  esac
+}
+
+# 1. Farbfeld: 16-byte header claiming 16384x16384.
+printf 'farbfeld\000\000\100\000\000\000\100\000' > reader_blob_size_out.ff
+check_reject 1 "Farbfeld impossible dimensions rejected before pixel cache" \
+  farbfeld:reader_blob_size_out.ff
+
+# 2-3. FL32: 16-byte header claiming 16384x16384x4 (RGBA) and x5 (multispectral).
+printf 'FL32\000\100\000\000\000\100\000\000\004\000\000\000' > reader_blob_size_out.fl32
+check_reject 2 "FL32 RGBA impossible dimensions rejected before pixel cache" \
+  fl32:reader_blob_size_out.fl32
+
+printf 'FL32\000\100\000\000\000\100\000\000\005\000\000\000' > reader_blob_size_meta_out.fl32
+check_reject 3 "FL32 multispectral impossible dimensions rejected before pixel cache" \
+  fl32:reader_blob_size_meta_out.fl32
+
+# 4. VIPS: 64-byte header claiming 16384x16384x4 UCHAR sRGB.
+{
+  printf '\266\246\362\010\000\100\000\000\000\100\000\000\004\000\000\000'
+  printf '\010\000\000\000\000\000\000\000\000\000\000\000\026\000\000\000'
+  zeros 32
+} > reader_blob_size_out.vips
+check_reject 4 "VIPS impossible dimensions rejected before pixel cache" \
+  vips:reader_blob_size_out.vips
+
+# 5-6. QOI: 14-byte header claiming 16384x16384 (sRGB and linear).
+printf 'qoif\000\000\100\000\000\000\100\000\004\000' > reader_blob_size_srgb_out.qoi
+check_reject 5 "QOI sRGB impossible dimensions rejected before pixel cache" \
+  qoi:reader_blob_size_srgb_out.qoi
+
+printf 'qoif\000\000\100\000\000\000\100\000\004\001' > reader_blob_size_lin_out.qoi
+check_reject 6 "QOI linear impossible dimensions rejected before pixel cache" \
+  qoi:reader_blob_size_lin_out.qoi
+
+# 7. HDR: 45-byte header claiming 16384x16384.
+printf '#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 16384 +X 16384\n' \
+  > reader_blob_size_out.hdr
+check_reject 7 "HDR impossible dimensions rejected before pixel cache" \
+  hdr:reader_blob_size_out.hdr
+
+# 8. ART: 8-byte header claiming 16384x16384.
+printf '\000\000\000\100\000\000\000\100' > reader_blob_size_out.art
+check_reject 8 "ART impossible dimensions rejected before pixel cache" \
+  art:reader_blob_size_out.art
+
+# 9. MONO: 1-byte file with -size 16384x16384.
+printf '\000' > reader_blob_size_out.mono
+check_reject 9 "MONO impossible dimensions rejected before pixel cache" \
+  -size 16384x16384 mono:reader_blob_size_out.mono
+
+# 10-11. DDS: 128-byte header claiming 16384x16384 (uncompressed and DXT1).
+{
+  printf 'DDS \174\000\000\000\007\020\000\000\000\100\000\000\000\100\000\000'
+  zeros 56
+  printf '\040\000\000\000\100\000\000\000\000\000\000\000\040\000\000\000'
+  printf '\000\000\377\000\000\377\000\000\377\000\000\000\000\000\000\000'
+  printf '\000\020\000\000'
+  zeros 16
+} > reader_blob_size_raw_out.dds
+check_reject 10 "DDS uncompressed impossible dimensions rejected before pixel cache" \
+  dds:reader_blob_size_raw_out.dds
+
+{
+  printf 'DDS \174\000\000\000\007\020\000\000\000\100\000\000\000\100\000\000'
+  zeros 56
+  printf '\040\000\000\000\004\000\000\000DXT1'
+  zeros 20
+  printf '\000\020\000\000'
+  zeros 16
+} > reader_blob_size_dxt1_out.dds
+check_reject 11 "DDS DXT1 impossible dimensions rejected before pixel cache" \
+  dds:reader_blob_size_dxt1_out.dds
+
+# 12. Valid disk round-trips for all 8 formats (including DDS uncompressed and DXT1).
+rt_ok=1
+for spec in \
+  "farbfeld:reader_blob_size_ok_out.ff:13x9" \
+  "fl32:reader_blob_size_ok_out.fl32:13x9" \
+  "vips:reader_blob_size_ok_out.vips:13x9" \
+  "qoi:reader_blob_size_ok_out.qoi:13x9" \
+  "hdr:reader_blob_size_ok_out.hdr:13x9" \
+  "art:reader_blob_size_ok_out.art:13x9" \
+  "dds:reader_blob_size_ok_dxt1_out.dds:13x9"
+do
+  fmt=`echo "$spec" | cut -d: -f1`
+  out=`echo "$spec" | cut -d: -f2`
+  dim=`echo "$spec" | cut -d: -f3`
+  got=`LC_ALL=C ${MAGICK} -size "$dim" xc:'#204060' "$fmt:$out" 2>/dev/null && \
+    LC_ALL=C ${MAGICK} "$fmt:$out" -format '%wx%h' info:- 2>/dev/null`
+  if [ "X$got" != "X$dim" ]; then
+    rt_ok=0
+    echo "# round-trip failed for $fmt: got '$got', expected '$dim'"
+  fi
+done
+got_dds_raw=`LC_ALL=C ${MAGICK} -size 13x9 xc:'#204060' -define dds:compression=none \
+  dds:reader_blob_size_ok_raw_out.dds 2>/dev/null && \
+  LC_ALL=C ${MAGICK} dds:reader_blob_size_ok_raw_out.dds -format '%wx%h' info:- 2>/dev/null`
+if [ "X$got_dds_raw" != "X13x9" ]; then
+  rt_ok=0
+  echo "# round-trip failed for uncompressed dds: got '$got_dds_raw'"
+fi
+got_mono=`LC_ALL=C ${MAGICK} -size 13x9 xc:black mono:reader_blob_size_ok_out.mono 2>/dev/null && \
+  LC_ALL=C ${MAGICK} -size 13x9 mono:reader_blob_size_ok_out.mono -format '%wx%h' info:- 2>/dev/null`
+if [ "X$got_mono" != "X13x9" ]; then
+  rt_ok=0
+  echo "# round-trip failed for mono: got '$got_mono'"
+fi
+[ "$rt_ok" = 1 ] && echo "ok 12 - valid disk round-trips for all 8 formats" \
+  || echo "not ok 12 - valid disk round-trips for all 8 formats"
+
+# 13. Streaming via stdin pipe and non-seekable fd:N still succeeds.
+pipe_ok=1
+for fmt in farbfeld fl32 vips qoi hdr art; do
+  got=`LC_ALL=C ${MAGICK} -size 13x9 xc:'#204060' "$fmt:-" 2>/dev/null | \
+    LC_ALL=C ${MAGICK} "$fmt:-" -format '%wx%h' info:- 2>/dev/null`
+  if [ "X$got" != "X13x9" ]; then
+    pipe_ok=0
+    echo "# pipe failed for $fmt: got '$got'"
+  fi
+done
+got_mono_pipe=`LC_ALL=C ${MAGICK} -size 13x9 xc:black mono:- 2>/dev/null | \
+  LC_ALL=C ${MAGICK} -size 13x9 mono:- -format '%wx%h' info:- 2>/dev/null`
+if [ "X$got_mono_pipe" != "X13x9" ]; then
+  pipe_ok=0
+  echo "# pipe failed for mono: got '$got_mono_pipe'"
+fi
+got_fd=`LC_ALL=C ${MAGICK} -size 64x64 xc:'#204060' farbfeld:- 2>/dev/null | \
+  LC_ALL=C ${MAGICK} farbfeld:fd:0 -format '%wx%h' info:- 2>/dev/null`
+if [ "X$got_fd" != "X64x64" ]; then
+  pipe_ok=0
+  echo "# fd:0 pipe failed for farbfeld: got '$got_fd'"
+fi
+[ "$pipe_ok" = 1 ] && echo "ok 13 - stdin and fd:0 pipe streaming work" \
+  || echo "not ok 13 - stdin and fd:0 pipe streaming work"
+
+# 14. Compressed .bz2 images (uncompressed pixels > compressed file size) succeed.
+delegates=`LC_ALL=C ${MAGICK} -version 2>/dev/null`
+case "$delegates" in
+  *bzlib*)
+    if command -v bzip2 >/dev/null 2>&1; then
+      LC_ALL=C ${MAGICK} -size 64x64 xc:'#204060' farbfeld:reader_blob_size_big_out.ff 2>/dev/null
+      bzip2 -f reader_blob_size_big_out.ff
+      got_bz2=`LC_ALL=C ${MAGICK} farbfeld:reader_blob_size_big_out.ff.bz2 \
+        -format '%wx%h' info:- 2>/dev/null`
+      if [ "X$got_bz2" = "X64x64" ]; then
+        echo "ok 14 - bzip2-compressed Farbfeld file decodes cleanly"
+      else
+        echo "not ok 14 - bzip2-compressed Farbfeld file decodes cleanly"
+        echo "# got='$got_bz2'"
+      fi
+    else
+      echo "ok 14 - bzip2-compressed Farbfeld file # SKIP bzip2 utility unavailable"
+    fi
+    ;;
+  *)
+    echo "ok 14 - bzip2-compressed Farbfeld file # SKIP bzlib delegate unavailable"
+    ;;
+esac
+
+# 15. HDR non-default PRIMARIES, gamma, and rendering intent match on decode and ping.
+{
+  printf '#?RADIANCE\nFORMAT=32-bit_rle_rgbe\nPRIMARIES=0.70 0.25 0.20 0.70 0.12 0.05 0.33 0.34\n\n-Y 2 +X 2\n'
+  printf '\200\100\040\200\200\100\040\200\200\100\040\200\200\100\040\200'
+} > reader_blob_size_prim_out.hdr
+hdr_dec=`LC_ALL=C ${MAGICK} hdr:reader_blob_size_prim_out.hdr \
+  -format '%wx%h %[colorspace] %[gamma]' info:- 2>/dev/null`
+hdr_ping=`LC_ALL=C ${MAGICK} -ping hdr:reader_blob_size_prim_out.hdr \
+  -format '%wx%h %[colorspace] %[gamma]' info:- 2>/dev/null`
+hdr_vdec=`LC_ALL=C ${MAGICK} identify -verbose hdr:reader_blob_size_prim_out.hdr 2>/dev/null`
+hdr_vping=`LC_ALL=C ${MAGICK} identify -ping -verbose hdr:reader_blob_size_prim_out.hdr 2>/dev/null`
+hdr_big_ping=`LC_ALL=C ${MAGICK} $LIMITS -ping hdr:reader_blob_size_out.hdr \
+  -format '%wx%h %[colorspace] %[gamma]' info:- 2>/dev/null`
+hdr_ok=1
+[ "X$hdr_dec" = "X2x2 RGB 1" ] || hdr_ok=0
+[ "X$hdr_ping" = "X2x2 RGB 1" ] || hdr_ok=0
+[ "X$hdr_big_ping" = "X16384x16384 RGB 1" ] || hdr_ok=0
+case "$hdr_vdec" in *"red primary: (0.7,0.25"*) ;; *) hdr_ok=0 ;; esac
+case "$hdr_vping" in *"red primary: (0.7,0.25"*) ;; *) hdr_ok=0 ;; esac
+case "$hdr_vdec" in *"Rendering intent: Undefined"*) ;; *) hdr_ok=0 ;; esac
+case "$hdr_vping" in *"Rendering intent: Undefined"*) ;; *) hdr_ok=0 ;; esac
+if [ "$hdr_ok" = 1 ]; then
+  echo "ok 15 - HDR metadata and non-default primaries preserved on decode and ping"
+else
+  echo "not ok 15 - HDR metadata and non-default primaries preserved on decode and ping"
+  echo "# dec='$hdr_dec' ping='$hdr_ping' big_ping='$hdr_big_ping'"
+fi
+
+# 16. QOI linear colorspace metadata preserved on decode and ping without cache allocation.
+{
+  printf 'qoif\000\000\000\002\000\000\000\001\003\001'
+  printf '\376\100\200\300\300'
+  printf '\000\000\000\000\000\000\000\001'
+} > reader_blob_size_lin_ok_out.qoi
+qoi_dec=`LC_ALL=C ${MAGICK} qoi:reader_blob_size_lin_ok_out.qoi \
+  -format '%wx%h %[colorspace] %[gamma]' info:- 2>/dev/null`
+qoi_ping=`LC_ALL=C ${MAGICK} -ping qoi:reader_blob_size_lin_ok_out.qoi \
+  -format '%wx%h %[colorspace] %[gamma]' info:- 2>/dev/null`
+qoi_vdec=`LC_ALL=C ${MAGICK} identify -verbose qoi:reader_blob_size_lin_ok_out.qoi 2>/dev/null`
+qoi_vping=`LC_ALL=C ${MAGICK} identify -ping -verbose qoi:reader_blob_size_lin_ok_out.qoi 2>/dev/null`
+qoi_big_ping=`LC_ALL=C ${MAGICK} $LIMITS -ping qoi:reader_blob_size_lin_out.qoi \
+  -format '%wx%h %[colorspace] %[gamma]' info:- 2>/dev/null`
+qoi_ok=1
+[ "X$qoi_dec" = "X2x1 RGB 1" ] || qoi_ok=0
+[ "X$qoi_ping" = "X2x1 RGB 1" ] || qoi_ok=0
+[ "X$qoi_big_ping" = "X16384x16384 RGB 1" ] || qoi_ok=0
+case "$qoi_vdec" in *"Rendering intent: Undefined"*) ;; *) qoi_ok=0 ;; esac
+case "$qoi_vping" in *"Rendering intent: Undefined"*) ;; *) qoi_ok=0 ;; esac
+if [ "$qoi_ok" = 1 ]; then
+  echo "ok 16 - QOI linear metadata preserved on decode and ping"
+else
+  echo "not ok 16 - QOI linear metadata preserved on decode and ping"
+  echo "# dec='$qoi_dec' ping='$qoi_ping' big_ping='$qoi_big_ping'"
+fi
+
+# 17. Multispectral 5-channel FL32 decodes cleanly and pings without cache allocation.
+{
+  printf 'FL32\001\000\000\000\002\000\000\000\005\000\000\000'
+  zeros 40
+} > reader_blob_size_5ch_out.fl32
+fl32_dec=`LC_ALL=C ${MAGICK} fl32:reader_blob_size_5ch_out.fl32 \
+  -format '%wx%h %[channels]' info:- 2>/dev/null`
+fl32_big_ping=`LC_ALL=C ${MAGICK} $LIMITS -ping fl32:reader_blob_size_meta_out.fl32 \
+  -format '%wx%h' info:- 2>/dev/null`
+if [ "X$fl32_dec" = "X2x1 srgb  5.2" ] && [ "X$fl32_big_ping" = "X16384x16384" ]; then
+  echo "ok 17 - multispectral FL32 decodes and pings cleanly"
+else
+  echo "not ok 17 - multispectral FL32 decodes and pings cleanly"
+  echo "# dec='$fl32_dec' big_ping='$fl32_big_ping'"
+fi
+
+# 18-20. PALM: 16-byte header claiming 16384x16384 (uncompressed, RLE, scanline).
+printf '\100\000\100\000\100\000\000\000\010\000\000\000\000\377\000\000' > reader_blob_size_out.palm
+check_reject 18 "PALM impossible dimensions rejected before pixel cache" \
+  palm:reader_blob_size_out.palm
+
+printf '\100\000\100\000\100\000\200\000\010\002\000\000\000\001\000\000' > reader_blob_size_rle_out.palm
+check_reject 19 "PALM RLE impossible dimensions rejected before pixel cache" \
+  palm:reader_blob_size_rle_out.palm
+
+printf '\100\000\100\000\100\000\200\000\010\002\000\000\000\000\000\000' > reader_blob_size_scan_out.palm
+check_reject 20 "PALM scanline impossible dimensions rejected before pixel cache" \
+  palm:reader_blob_size_scan_out.palm
+
+# 21. DPX: valid 4x4 file whose header is changed to claim 16384x16384.
+${MAGICK} -size 4x4 xc:red -endian MSB dpx:reader_blob_size_ok_out.dpx
+cp reader_blob_size_ok_out.dpx reader_blob_size_out.dpx
+printf '\000\000\100\000\000\000\100\000' | \
+  dd of=reader_blob_size_out.dpx bs=1 seek=772 conv=notrunc 2>/dev/null
+check_reject 21 "DPX impossible dimensions rejected before pixel cache" \
+  dpx:reader_blob_size_out.dpx
+
+# 22. PALM rows with the fewest bytes (RLE: one color per row, scanline: equal rows) still decode.
+${MAGICK} -size 600x20 gradient: +dither palm:reader_blob_size_ok_out.palm
+${MAGICK} -size 600x20 gradient: +dither -compress RLE palm:reader_blob_size_ok_rle_out.palm
+${MAGICK} -size 600x20 xc:gray50 palm:reader_blob_size_ok_flat_out.palm
+${MAGICK} -size 600x20 xc:gray50 -compress Fax palm:reader_blob_size_ok_scan_out.palm
+palm_none=`LC_ALL=C ${MAGICK} palm:reader_blob_size_ok_out.palm \
+  -format '%wx%h %#' info:- 2>&1`
+palm_rle=`LC_ALL=C ${MAGICK} palm:reader_blob_size_ok_rle_out.palm \
+  -format '%wx%h %#' info:- 2>&1`
+palm_flat=`LC_ALL=C ${MAGICK} palm:reader_blob_size_ok_flat_out.palm \
+  -format '%wx%h %#' info:- 2>&1`
+palm_scan=`LC_ALL=C ${MAGICK} palm:reader_blob_size_ok_scan_out.palm \
+  -format '%wx%h %#' info:- 2>&1`
+palm_big_ping=`LC_ALL=C ${MAGICK} $LIMITS -ping palm:reader_blob_size_out.palm \
+  -format '%wx%h' info:- 2>/dev/null`
+palm_ok=1
+case "$palm_none" in "600x20 "*) ;; *) palm_ok=0 ;; esac
+case "$palm_flat" in "600x20 "*) ;; *) palm_ok=0 ;; esac
+[ "X$palm_rle" = "X$palm_none" ] || palm_ok=0
+[ "X$palm_scan" = "X$palm_flat" ] || palm_ok=0
+[ "X$palm_big_ping" = "X16384x16384" ] || palm_ok=0
+if [ "$palm_ok" = 1 ]; then
+  echo "ok 22 - PALM decodes all compressions and pings cleanly"
+else
+  echo "not ok 22 - PALM decodes all compressions and pings cleanly"
+  echo "# none='$palm_none' rle='$palm_rle' flat='$palm_flat' scan='$palm_scan' big_ping='$palm_big_ping'"
+fi
+
+# 23. DPX valid file decodes and the large header pings without cache allocation.
+dpx_dec=`LC_ALL=C ${MAGICK} dpx:reader_blob_size_ok_out.dpx \
+  -format '%wx%h %[fx:mean.r] %[fx:mean.g]' info:- 2>&1`
+dpx_big_ping=`LC_ALL=C ${MAGICK} $LIMITS -ping dpx:reader_blob_size_out.dpx \
+  -format '%wx%h' info:- 2>/dev/null`
+if [ "X$dpx_dec" = "X4x4 1 0" ] && [ "X$dpx_big_ping" = "X16384x16384" ]; then
+  echo "ok 23 - DPX decodes and pings cleanly"
+else
+  echo "not ok 23 - DPX decodes and pings cleanly"
+  echo "# dec='$dpx_dec' big_ping='$dpx_big_ping'"
+fi
+
+# 24. CUT header claims 16384x16384 but only the first row is present.
+{
+  printf '\000\100\000\100\000\000\043\000'
+  i=0
+  while [ $i -lt 16 ]; do printf '\377\000'; i=$((i+1)); done
+  printf '\220\000\000'
+} > reader_blob_size_out.cut
+check_reject 24 "CUT impossible dimensions rejected before pixel cache" \
+  cut:reader_blob_size_out.cut
+
+# 25. XBM header claims 16384x16384 but almost no bitmap data follows.
+printf '#define x_width 16384\n#define x_height 16384\nstatic unsigned char x_bits[] = { 0x00 };\n' > reader_blob_size_out.xbm
+check_reject 25 "XBM impossible dimensions rejected before pixel cache" \
+  xbm:reader_blob_size_out.xbm
+
+# 26. XPM header claims 16384x16384 but only one pixel row follows.
+printf '/* XPM */\nstatic char *x[] = {\n"16384 16384 1 1",\n"  c #000000",\n" "};\n' > reader_blob_size_out.xpm
+check_reject 26 "XPM impossible dimensions rejected before pixel cache" \
+  xpm:reader_blob_size_out.xpm
+
+# 27. CUT, XBM, and XPM valid files decode and the large headers ping
+# without cache allocation.
+{
+  printf '\130\002\024\000\000\000'
+  i=0
+  while [ $i -lt 20 ]; do printf '\003\000\313\000\000'; i=$((i+1)); done
+} > reader_blob_size_ok_out.cut
+
+${MAGICK} -size 600x20 xc:white xbm:reader_blob_size_ok_out.xbm
+${MAGICK} -size 600x20 xc:gray50 xpm:reader_blob_size_ok_out.xpm
+cut_dec=`LC_ALL=C ${MAGICK} cut:reader_blob_size_ok_out.cut \
+  -format '%wx%h' info:- 2>&1`
+xbm_dec=`LC_ALL=C ${MAGICK} xbm:reader_blob_size_ok_out.xbm \
+  -format '%wx%h' info:- 2>&1`
+xpm_dec=`LC_ALL=C ${MAGICK} xpm:reader_blob_size_ok_out.xpm \
+  -format '%wx%h' info:- 2>&1`
+cut_big_ping=`LC_ALL=C ${MAGICK} $LIMITS -ping cut:reader_blob_size_out.cut \
+  -format '%wx%h' info:- 2>/dev/null`
+xbm_big_ping=`LC_ALL=C ${MAGICK} $LIMITS -ping xbm:reader_blob_size_out.xbm \
+  -format '%wx%h' info:- 2>/dev/null`
+xpm_big_ping=`LC_ALL=C ${MAGICK} $LIMITS -ping xpm:reader_blob_size_out.xpm \
+  -format '%wx%h' info:- 2>/dev/null`
+if [ "X$cut_dec" = "X600x20" ] && [ "X$xbm_dec" = "X600x20" ] && \
+   [ "X$xpm_dec" = "X600x20" ] && \
+   [ "X$cut_big_ping" = "X16384x16384" ] && \
+   [ "X$xbm_big_ping" = "X16384x16384" ] && \
+   [ "X$xpm_big_ping" = "X16384x16384" ]; then
+  echo "ok 27 - CUT, XBM, and XPM decode and ping cleanly"
+else
+  echo "not ok 27 - CUT, XBM, and XPM decode and ping cleanly"
+  echo "# cut='$cut_dec' xbm='$xbm_dec' xpm='$xpm_dec' cut_ping='$cut_big_ping' xbm_ping='$xbm_big_ping' xpm_ping='$xpm_big_ping'"
+fi
+
+# 28. SGI verbatim: 4096x4096x3 header with 66000 data bytes (the rows need 50 MB).
+{
+  printf '\001\332\000\001\000\003\020\000\020\000\000\003\000\000\000\000\000\000\000\377'
+  zeros 492
+  zeros 66000
+} > reader_blob_size_out.sgi
+check_reject 28 "SGI verbatim impossible dimensions rejected before pixel cache" \
+  sgi:reader_blob_size_out.sgi
+
+# 29. PCX: 4096x4096 header, 3 planes of 4096 bytes per line, in a 66000-byte file.
+{
+  printf '\012\005\001\010\000\000\000\000\377\017\377\017\110\000\110\000'
+  zeros 48
+  printf '\000\003\000\020\001\000'
+  zeros 58
+  zeros 65872
+} > reader_blob_size_out.pcx
+check_reject 29 "PCX impossible dimensions rejected before pixel cache" \
+  pcx:reader_blob_size_out.pcx
+
+# 30. RLA: 740-byte header claiming 4096x4096, no scanline offset table.
+{
+  printf '\000\000\017\377\000\000\017\377\000\000\017\377\000\000\017\377'
+  printf '\000\000\000\000\000\003'
+  zeros 718
+} > reader_blob_size_out.rla
+check_reject 30 "RLA impossible dimensions rejected before pixel cache" \
+  rla:reader_blob_size_out.rla
+
+# 31. SGI verbatim and RLE files of each channel count and sample size decode to the same pixels.
+sgi_ok=1
+for spec in "gray:8" "gray:16" "srgb:8" "srgb:16"; do
+  space=`echo "$spec" | cut -d: -f1`
+  depth=`echo "$spec" | cut -d: -f2`
+  for alpha in off on; do
+    ${MAGICK} -size 13x9 gradient: -colorspace $space -alpha $alpha -depth $depth \
+      -compress None sgi:reader_blob_size_ok_out.sgi
+    ${MAGICK} -size 13x9 gradient: -colorspace $space -alpha $alpha -depth $depth \
+      -compress RLE sgi:reader_blob_size_ok_rle_out.sgi
+    sgi_none=`LC_ALL=C ${MAGICK} sgi:reader_blob_size_ok_out.sgi -format '%wx%h %#' info:- 2>&1`
+    sgi_rle=`LC_ALL=C ${MAGICK} sgi:reader_blob_size_ok_rle_out.sgi -format '%wx%h %#' info:- 2>&1`
+    case "$sgi_none" in "13x9 "*) ;; *) sgi_ok=0 ;; esac
+    if [ "X$sgi_rle" != "X$sgi_none" ]; then
+      sgi_ok=0
+      echo "# $space depth=$depth alpha=$alpha none='$sgi_none' rle='$sgi_rle'"
+    fi
+  done
+done
+[ "$sgi_ok" = 1 ] && echo "ok 31 - SGI verbatim and RLE files decode cleanly" \
+  || echo "not ok 31 - SGI verbatim and RLE files decode cleanly"
+
+# 32. PCX truecolor, palette and bilevel files keep their size and storage class.
+${MAGICK} -size 37x5 gradient: -colorspace sRGB -type TrueColor pcx:reader_blob_size_ok_out.pcx
+${MAGICK} -size 37x5 gradient: -colors 16 pcx:reader_blob_size_ok_pal_out.pcx
+${MAGICK} -size 37x5 gradient: -monochrome pcx:reader_blob_size_ok_mono_out.pcx
+pcx_rgb=`LC_ALL=C ${MAGICK} pcx:reader_blob_size_ok_out.pcx -format '%wx%h %r' info:- 2>&1`
+pcx_pal=`LC_ALL=C ${MAGICK} pcx:reader_blob_size_ok_pal_out.pcx -format '%wx%h %r' info:- 2>&1`
+pcx_mono=`LC_ALL=C ${MAGICK} pcx:reader_blob_size_ok_mono_out.pcx -format '%wx%h %r' info:- 2>&1`
+if [ "X$pcx_rgb" = "X37x5 DirectClass sRGB " ] && \
+   [ "X$pcx_pal" = "X37x5 PseudoClass sRGB " ] && \
+   [ "X$pcx_mono" = "X37x5 PseudoClass sRGB " ]; then
+  echo "ok 32 - PCX files decode cleanly"
+else
+  echo "not ok 32 - PCX files decode cleanly"
+  echo "# rgb='$pcx_rgb' pal='$pcx_pal' mono='$pcx_mono'"
+fi
+
+# 33. A complete RLA file with the smallest offset table decodes, and the large header pings.
+{
+  printf '\000\000\000\001\000\000\000\001\000\000\000\001\000\000\000\001'
+  printf '\000\000\000\000\000\003'
+  zeros 718
+  printf '\000\000\002\354\000\000\002\370'
+  printf '\000\002\001\100\000\002\001\200\000\002\001\300'
+  printf '\000\002\001\100\000\002\001\200\000\002\001\300'
+} > reader_blob_size_ok_out.rla
+rla_dec=`LC_ALL=C ${MAGICK} rla:reader_blob_size_ok_out.rla \
+  -format '%wx%h %[pixel:p{0,0}] %[pixel:p{1,1}]' info:- 2>&1`
+rla_big_ping=`LC_ALL=C ${MAGICK} $LIMITS -ping rla:reader_blob_size_out.rla \
+  -format '%wx%h' info:- 2>/dev/null`
+if [ "X$rla_dec" = "X2x2 srgb(64,128,192) srgb(64,128,192)" ] && \
+   [ "X$rla_big_ping" = "X4096x4096" ]; then
+  echo "ok 33 - RLA decodes and pings cleanly"
+else
+  echo "not ok 33 - RLA decodes and pings cleanly"
+  echo "# rla='$rla_dec' rla_ping='$rla_big_ping'"
+fi
+
+# 34-35. The size of a pipe is unknown, and a gzip file is smaller than its
+# image: neither may be mistaken for a file that is too short.
+pipe_ok=1
+gzip_ok=1
+gzip_skip=
+case "$delegates" in
+  *zlib*) ;;
+  *) gzip_skip="zlib delegate unavailable" ;;
+esac
+command -v gzip >/dev/null 2>&1 || gzip_skip="gzip utility unavailable"
+for fmt in aai avs cin fits ipl mtv pcx pgx pgm sf3 sun tga vicar viff wbmp \
+  xbm xwd; do
+  out=reader_blob_size_stream_out.$fmt
+  LC_ALL=C ${MAGICK} -size 64x64 xc:'#204060' "$fmt:$out" 2>/dev/null
+  expected=`LC_ALL=C ${MAGICK} "$fmt:$out" -format '%wx%h %#' info:- 2>/dev/null`
+  [ "X$expected" = X ] && continue  # the format is not built in
+  got=`cat "$out" | LC_ALL=C ${MAGICK} "$fmt:-" -format '%wx%h %#' info:- 2>&1`
+  if [ "X$got" != "X$expected" ]; then
+    pipe_ok=0
+    echo "# pipe failed for $fmt: got '$got'"
+  fi
+  [ "X$gzip_skip" = X ] || continue
+  gzip -f "$out"
+  got=`LC_ALL=C ${MAGICK} "$fmt:$out.gz" -format '%wx%h %#' info:- 2>&1`
+  if [ "X$got" != "X$expected" ]; then
+    gzip_ok=0
+    echo "# gzip failed for $fmt: got '$got'"
+  fi
+done
+[ "$pipe_ok" = 1 ] && echo "ok 34 - images decode from a pipe" \
+  || echo "not ok 34 - images decode from a pipe"
+if [ "X$gzip_skip" != X ]; then
+  echo "ok 35 - gzip-compressed images decode # SKIP $gzip_skip"
+elif [ "$gzip_ok" = 1 ]; then
+  echo "ok 35 - gzip-compressed images decode"
+else
+  echo "not ok 35 - gzip-compressed images decode"
+fi
+
+# 36-38. OTB, MAT v4 and BMP headers claiming 16384x16384 with only
+# 20000 bytes of data are rejected before the pixel cache is allocated.
+{ printf '\020\100\000\100\000\001'; zeros 20000; } > reader_blob_size_out.otb
+check_reject 36 "OTB impossible dimensions rejected before pixel cache" \
+  otb:reader_blob_size_out.otb
+{ printf '\000\000\000\000\000\100\000\000\000\100\000\000\000\000\000\000\001\000\000\000x'; zeros 20000; } > reader_blob_size_out.mat
+check_reject 37 "MAT v4 impossible dimensions rejected before pixel cache" \
+  mat:reader_blob_size_out.mat
+{ printf 'BM\126\116\000\000\000\000\000\000\066\000\000\000\050\000\000\000\000\100\000\000\000\100\000\000\001\000\030\000'; zeros 24; zeros 20000; } > reader_blob_size_out.bmp
+check_reject 38 "BMP impossible dimensions rejected before pixel cache" \
+  bmp:reader_blob_size_out.bmp
+# 39. Complete small OTB (from a pipe), MAT v4 and BMP files decode.
+{ printf '\000\010\010\001'; zeros 8; } > reader_blob_size_ok_out.otb
+{ printf '\000\000\000\000\010\000\000\000\010\000\000\000\000\000\000\000\001\000\000\000x'; zeros 512; } > reader_blob_size_ok_out.mat
+{ printf 'BM\366\000\000\000\000\000\000\000\066\000\000\000\050\000\000\000\010\000\000\000\010\000\000\000\001\000\030\000'; zeros 24; zeros 192; } > reader_blob_size_ok_out.bmp
+if cat reader_blob_size_ok_out.otb | LC_ALL=C ${MAGICK} otb:- null: 2>/dev/null && \
+   LC_ALL=C ${MAGICK} mat:reader_blob_size_ok_out.mat null: 2>/dev/null && \
+   LC_ALL=C ${MAGICK} bmp:reader_blob_size_ok_out.bmp null: 2>/dev/null; then
+  echo "ok 39 - valid OTB pipe, MAT v4 and BMP files decode"
+else
+  echo "not ok 39 - valid OTB pipe, MAT v4 and BMP files decode"
+fi
+
+rm -f reader_blob_size_*out.*
+:

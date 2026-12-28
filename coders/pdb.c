@@ -281,6 +281,7 @@ static Image *ReadPDBImage(const ImageInfo *image_info,ExceptionInfo *exception)
 
   size_t
     bits_per_pixel,
+    length,
     num_pad_bytes,
     one,
     packets;
@@ -407,8 +408,10 @@ static Image *ReadPDBImage(const ImageInfo *image_info,ExceptionInfo *exception)
       return(GetFirstImageInList(image));
     }
   packets=(bits_per_pixel*image->columns+7)/8;
-  if (((packets+257UL) > GetBlobSize(image)) ||
-      (image->rows > GetBlobSize(image)))
+  length=packets*image->rows;
+  if ((pdb_image.version & 0x07) != 0)
+    length/=64;  /* a run of up to 128 bytes is packed to 2 bytes */
+  if ((MagickSizeType) length > GetBlobSize(image))
     ThrowReaderException(CorruptImageError,"InsufficientImageDataInFile");
   status=SetImageExtent(image,image->columns,image->rows,exception);
   if (status != MagickFalse)
@@ -589,9 +592,6 @@ static Image *ReadPDBImage(const ImageInfo *image_info,ExceptionInfo *exception)
 
       char
         *r;
-
-      size_t
-        length;
 
       num_pad_bytes=(size_t) (comment_offset-(ssize_t) TellBlob(image));
       while (num_pad_bytes-- != 0)
@@ -776,6 +776,7 @@ static MagickBooleanType WritePDBImage(const ImageInfo *image_info,Image *image,
     bits_per_pixel,
     count,
     literal,
+    offset,
     packets,
     packet_size,
     repeat;
@@ -806,7 +807,7 @@ static MagickBooleanType WritePDBImage(const ImageInfo *image_info,Image *image,
     (void) TransformImageColorspace(image,sRGBColorspace,exception);
   if (SetImageMonochrome(image,exception) != MagickFalse) {
     bits_per_pixel=1;
-  } else if (image->colors <= 4) {
+  } else if ((image->storage_class == PseudoClass) && (image->colors <= 4)) {
     bits_per_pixel=2;
   } else {
     bits_per_pixel=4;
@@ -978,10 +979,11 @@ static MagickBooleanType WritePDBImage(const ImageInfo *image_info,Image *image,
   buffer=(unsigned char *) RelinquishMagickMemory(buffer);
   quantum_info=DestroyQuantumInfo(quantum_info);
   /*
-    Write the Image record header.
+    Write the Image record header.  The image follows the database header (78
+    bytes) and the record headers (8 bytes each).
   */
-  (void) WriteBlobMSBLong(image,(unsigned int)
-    (TellBlob(image)+8*pdb_info.number_records));
+  offset=78+8*(size_t) pdb_info.number_records;
+  (void) WriteBlobMSBLong(image,(unsigned int) offset);
   (void) WriteBlobByte(image,0x40);
   (void) WriteBlobByte(image,0x6f);
   (void) WriteBlobByte(image,0x80);
@@ -989,10 +991,11 @@ static MagickBooleanType WritePDBImage(const ImageInfo *image_info,Image *image,
   if (pdb_info.number_records > 1)
     {
       /*
-        Write the comment record header.
+        Write the comment record header.  The comment follows the image header
+        (58 bytes) and the pixels.
       */
-      (void) WriteBlobMSBLong(image,(unsigned int) (TellBlob(image)+8+58+q-
-        runlength));
+      (void) WriteBlobMSBLong(image,(unsigned int) (offset+58+(size_t)
+        (q-runlength)));
       (void) WriteBlobByte(image,0x40);
       (void) WriteBlobByte(image,0x6f);
       (void) WriteBlobByte(image,0x80);

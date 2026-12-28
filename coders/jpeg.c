@@ -146,6 +146,10 @@ typedef struct _JPEGClientInfo
     skip_app_profiles,
     uhdr_metadata;
 
+  size_t
+    xmp_extension_count,
+    xmp_extension_size;
+
   StringInfo
     *profiles[MaxJPEGProfiles+1];
 
@@ -225,7 +229,9 @@ static const JPEGGainmapSignature
 */
 #if defined(MAGICKCORE_JPEG_DELEGATE)
 static MagickBooleanType
-  WriteJPEGImage(const ImageInfo *,Image *,ExceptionInfo *);
+  WriteJPEGImage(const ImageInfo *,Image *,ExceptionInfo *),
+  WriteJPEGImageInternal(const ImageInfo *,Image *,ExceptionInfo *,
+    MagickBooleanType);
 #endif
 
 /*
@@ -1134,6 +1140,39 @@ static boolean ReadAPPProfiles(j_decompress_ptr jpeg_info)
   if (status == MagickFalse)
     return(FALSE);
   p=GetStringInfoDatum(client_info->profiles[marker])+offset;
+  if ((marker == 1) && (length >= sizeof("http://ns.adobe.com/xmp/extension/")) &&
+      (memcmp(p,"http://ns.adobe.com/xmp/extension/",
+        sizeof("http://ns.adobe.com/xmp/extension/")) == 0))
+    {
+      char
+        name[MagickPathExtent];
+
+      size_t
+        max_profile_size = GetMaxProfileSize();
+
+      /*
+        Keep each Extended XMP segment separate from unrelated APP1 data.
+        Its original header and chunk boundaries are needed on write.
+      */
+      if ((length > max_profile_size) ||
+          (client_info->xmp_extension_size > max_profile_size-length))
+        {
+          (void) ThrowMagickException(exception,GetMagickModule(),
+            ResourceLimitError,"ProfileSizeExceedsLimit","`%s'",image->filename);
+          return(FALSE);
+        }
+      (void) FormatLocaleString(name,MagickPathExtent,"%s%020llu",
+        MagickXMPJPEGExtensionProfilePrefix,
+        (unsigned long long) client_info->xmp_extension_count++);
+      SetStringInfoName(client_info->profiles[marker],name);
+      status=SetImageProfilePrivate(image,client_info->profiles[marker],exception);
+      client_info->profiles[marker]=(StringInfo *) NULL;
+      if ((status == MagickFalse) ||
+          (GetImageProfile(image,name) == (const StringInfo *) NULL))
+        return(FALSE);
+      client_info->xmp_extension_size+=length;
+      return(status != MagickFalse ? TRUE : FALSE);
+    }
   if ((marker == 1) &&
       (client_info->detect_uhdr != MagickFalse) &&
       (IsJPEGXMPProfile(p,length) != MagickFalse) &&
@@ -1165,7 +1204,7 @@ static boolean ReadAPPProfiles(j_decompress_ptr jpeg_info)
             {
               (void) memcpy(GetStringInfoDatum(profile),p+1,length-i-1);
               SetStringInfoLength(profile,length-i-1);
-              status=SetImageProfilePrivate(image,profile,exception);
+              status=SetImageProfileFromDecoder(image,profile,exception);
             }
         }
       if (client_info->profiles[marker] != (StringInfo *) NULL)
@@ -1453,11 +1492,17 @@ static JPEGClientInfo *JPEGCleanup(struct jpeg_decompress_struct *jpeg_info,
 
 static void JPEGSyncImageProfiles(JPEGClientInfo *client_info)
 {
+  const StringInfo
+    *xmp;
+
   ExceptionInfo
     *exception;
 
   Image
     *image;
+
+  StringInfo
+    *primary = (StringInfo *) NULL;
 
   /*
     Attach the comment, ICC, and 8BIM data gathered by the marker handlers.
@@ -1473,8 +1518,21 @@ static void JPEGSyncImageProfiles(JPEGClientInfo *client_info)
     (void) SetImageProfile(image,"icc",client_info->profiles[ICC_INDEX],
       exception);
   if (client_info->pending[IPTC_INDEX] != MagickFalse)
-    (void) SetImageProfile(image,"8bim",client_info->profiles[IPTC_INDEX],
-      exception);
+    {
+      /*
+        Preserve the APP1 primary when extension segments are present.
+        This uses the segment marker only. It does not validate GUID links
+        or assemble the extension. Without segments, retain 8BIM precedence.
+      */
+      xmp=GetImageProfile(image,"xmp");
+      if ((xmp != (const StringInfo *) NULL) &&
+          (client_info->xmp_extension_count != 0))
+        primary=CloneStringInfo(xmp);
+      (void) SetImageProfile(image,"8bim",client_info->profiles[IPTC_INDEX],
+        exception);
+      if (primary != (StringInfo *) NULL)
+        (void) SetImageProfileFromDecoder(image,primary,exception);
+    }
   (void) memset(client_info->pending,0,sizeof(client_info->pending));
 }
 
@@ -2797,7 +2855,16 @@ static void WriteProfiles(j_compress_ptr jpeg_info,Image *image,
   {
     profile=GetImageProfile(image,name);
     length=GetStringInfoLength(profile);
-    if (LocaleNCompare(name,"APP",3) == 0)
+    if (IsJPEGXMPExtensionProfile(name,profile) != MagickFalse)
+      {
+        if (length <= 65533L)
+          jpeg_write_marker(jpeg_info,APP_MARKER+1,GetStringInfoDatum(profile),
+            (unsigned int) length);
+        else
+          (void) ThrowMagickException(exception,GetMagickModule(),CoderWarning,
+            "XmpProfileSizeExceedsLimit","`%s'",image->filename);
+      }
+    else if (LocaleNCompare(name,"APP",3) == 0)
       {
         int
           marker;
@@ -3406,7 +3473,8 @@ static MagickBooleanType WriteJPEGImage_(const ImageInfo *image_info,
           {
             (void) AcquireUniqueFilename(jpeg_image->filename);
             jpeg_image->quality=minimum+(maximum-minimum+1)/2;
-            status=WriteJPEGImage(extent_info,jpeg_image,exception);
+            status=WriteJPEGImageInternal(extent_info,jpeg_image,exception,
+              MagickTrue);
             (void) RelinquishUniqueFileResource(jpeg_image->filename);
             if (status == MagickFalse)
               break;
@@ -3812,19 +3880,97 @@ static MagickBooleanType WriteJPEGImage_(const ImageInfo *image_info,
   return(status);
 }
 
-static MagickBooleanType WriteJPEGImage(const ImageInfo *image_info,
-  Image *image,ExceptionInfo *exception)
+#if defined(MAGICKCORE_UHDR_DELEGATE)
+static unsigned long GetGainMapBaseDimension(const Image *image,
+  const char *name,ExceptionInfo *exception)
+{
+  const char
+    *value;
+
+  char
+    *end;
+
+  unsigned long
+    dimension;
+
+  value=GetImageProperty(image,name,exception);
+  if ((value == (const char *) NULL) || (*value < '0') || (*value > '9'))
+    return(0);
+  /* JPEG dimensions are 16-bit values. Leave uncertain inputs to UHDR. */
+  dimension=strtoul(value,&end,10);
+  if ((*end != '\0') || (dimension > 65535UL))
+    return(0);
+  return(dimension);
+}
+
+static MagickBooleanType HasUnmappedGainMapGeometry(const Image *image,
+  ExceptionInfo *exception)
+{
+  const char
+    *transform;
+
+  unsigned long
+    columns,
+    rows;
+
+  /*
+    A decoded HDR intent must not be treated as an ordinary SDR JPEG.
+  */
+  if ((image->depth != 8) || ((image->colorspace != sRGBColorspace) &&
+      (image->colorspace != DisplayP3Colorspace)))
+    return(MagickFalse);
+  transform=GetImageProperty(image,"hdrgm:Transform",exception);
+  if ((transform != (const char *) NULL) && (*transform != '\0'))
+    return(MagickFalse);
+  columns=GetGainMapBaseDimension(image,"hdrgm:BaseWidth",exception);
+  rows=GetGainMapBaseDimension(image,"hdrgm:BaseHeight",exception);
+  if ((columns == 0) || (rows == 0))
+    return(MagickFalse);
+  return(((columns != image->columns) || (rows != image->rows)) ?
+    MagickTrue : MagickFalse);
+}
+#endif
+
+static MagickBooleanType WriteJPEGImageInternal(const ImageInfo *image_info,
+  Image *image,ExceptionInfo *exception,const MagickBooleanType extent_trial)
 {
   struct jpeg_compress_struct
     jpeg_info;
 
+  MagickBooleanType
+    status;
+
 #if defined(MAGICKCORE_UHDR_DELEGATE)
+  MagickBooleanType
+    unmapped=MagickFalse;
+
   if ((GetImageProfile(image,"hdrgm") != (const StringInfo *) NULL) &&
       (GetImageOption(image_info,"jpeg:extent") == (const char *) NULL) &&
       (IsUltraHDRJPEGAutoRoutingEnabled(image_info,WritePolicyRights) !=
         MagickFalse))
-    return(WriteUltraHDRJPEGImage(image_info,image,exception));
+    {
+      /* TransformGainMapProfile handles recorded geometry in the UHDR coder. */
+      unmapped=HasUnmappedGainMapGeometry(image,exception);
+      if (unmapped == MagickFalse)
+        return(WriteUltraHDRJPEGImage(image_info,image,exception));
+    }
+#else
+  (void) extent_trial;
 #endif
-  return(WriteJPEGImage_(image_info,image,&jpeg_info,exception));
+  status=WriteJPEGImage_(image_info,image,&jpeg_info,exception);
+#if defined(MAGICKCORE_UHDR_DELEGATE)
+  /* Quality search trials must not report warnings for intermediate writes. */
+  if ((status != MagickFalse) && (exception->severity < ErrorException) &&
+      (unmapped != MagickFalse) && (extent_trial == MagickFalse))
+    (void) ThrowMagickException(exception,GetMagickModule(),CoderWarning,
+      "GainMapOmittedAfterDimensionChange","`%s'",image->filename);
+#endif
+  return(status);
+}
+
+static MagickBooleanType WriteJPEGImage(const ImageInfo *image_info,
+  Image *image,ExceptionInfo *exception)
+{
+  return(WriteJPEGImageInternal(image_info,image,exception,MagickFalse));
 }
 #endif

@@ -806,7 +806,14 @@ static Image *ReadImageInternal(const ImageInfo *image_info,
     *read_info;
 
   MagickBooleanType
+    seekable,
     status;
+
+  MagickSizeType
+    extent;
+
+  struct stat
+    properties;
 
   /*
     Determine image type from filename prefix or suffix (e.g. image.jpg).
@@ -849,6 +856,8 @@ static Image *ReadImageInternal(const ImageInfo *image_info,
             (GetMagickRawSupport(magick_info) != MagickFalse))
           read_info->endian=GetHostEndian();
     }
+  extent=0;
+  (void) memset(&properties,0,sizeof(properties));
   if ((magick_info != (const MagickInfo *) NULL) &&
       (GetMagickDecoderSeekableStream(magick_info) != MagickFalse))
     {
@@ -867,16 +876,28 @@ static Image *ReadImageInternal(const ImageInfo *image_info,
           image=DestroyImage(image);
           return((Image *) NULL);
         }
-      if (IsBlobSeekable(image) == MagickFalse)
+      seekable=IsBlobSeekable(image);
+      if ((seekable != MagickFalse) &&
+          (GetBlobRemainingSize(image,(MagickSizeType *) NULL) == MagickFalse))
         {
           /*
-            Coder requires a seekable stream.
+            A gzip file: its size is not the size of the image it contains.
+          */
+          extent=GetBlobSize(image);
+          properties=(*GetBlobProperties(image));
+        }
+      if ((seekable == MagickFalse) || (extent != 0))
+        {
+          /*
+            Coder requires a seekable stream of known size.
           */
           *read_info->filename='\0';
           status=ImageToFile(image,read_info->filename,exception);
+          (void) CloseBlob(image);
+          if (read_info->temporary != MagickFalse)
+            (void) RelinquishUniqueFileResource(filename);
           if (status == MagickFalse)
             {
-              (void) CloseBlob(image);
               read_info=DestroyImageInfo(read_info);
               image=DestroyImage(image);
               return((Image *) NULL);
@@ -985,8 +1006,12 @@ static Image *ReadImageInternal(const ImageInfo *image_info,
     {
       (void) RelinquishUniqueFileResource(read_info->filename);
       read_info->temporary=MagickFalse;
-      if (image != (Image *) NULL)
-        (void) CopyMagickString(image->filename,filename,MagickPathExtent);
+      for (next=image; next != (Image *) NULL; next=GetNextImageInList(next))
+      {
+        (void) CopyMagickString(next->filename,filename,MagickPathExtent);
+        if ((extent != 0) && (next->extent != 0))
+          next->extent=extent;
+      }
     }
   if (image == (Image *) NULL)
     {
@@ -1130,13 +1155,15 @@ static Image *ReadImageInternal(const ImageInfo *image_info,
         char
           timestamp[MagickTimeExtent];
 
+        if (extent == 0)
+          properties=(*GetBlobProperties(next));
         (void) FormatMagickTime(next->timestamp,sizeof(timestamp),timestamp);
         (void) SetImageProperty(next,"date:timestamp",timestamp,exception);
-        (void) FormatMagickTime((time_t) GetBlobProperties(next)->st_mtime,
-          sizeof(timestamp),timestamp);
+        (void) FormatMagickTime((time_t) properties.st_mtime,sizeof(timestamp),
+          timestamp);
         (void) SetImageProperty(next,"date:modify",timestamp,exception);
-        (void) FormatMagickTime((time_t) GetBlobProperties(next)->st_ctime,
-          sizeof(timestamp),timestamp);
+        (void) FormatMagickTime((time_t) properties.st_ctime,sizeof(timestamp),
+          timestamp);
         (void) SetImageProperty(next,"date:create",timestamp,exception);
       }
     if (constitute_info.delay_flags != NoValue)
@@ -1484,6 +1511,9 @@ MagickExport Image *ReadInlineImage(const ImageInfo *image_info,
 MagickExport MagickBooleanType WriteImage(const ImageInfo *image_info,
   Image *image,ExceptionInfo *exception)
 {
+  BlobInfo
+    *stream;
+
   char
     filename[MagickPathExtent];
 
@@ -1506,8 +1536,7 @@ MagickExport MagickBooleanType WriteImage(const ImageInfo *image_info,
     *write_info;
 
   MagickBooleanType
-    status,
-    temporary;
+    status;
 
   /*
     Determine image type from filename prefix or suffix (e.g. image.jpg).
@@ -1579,7 +1608,7 @@ MagickExport MagickBooleanType WriteImage(const ImageInfo *image_info,
         }
     }
   status=MagickFalse;
-  temporary=MagickFalse;
+  stream=(BlobInfo *) NULL;
   if ((magick_info != (const MagickInfo *) NULL) &&
       (GetMagickEncoderSeekableStream(magick_info) != MagickFalse))
     {
@@ -1588,22 +1617,27 @@ MagickExport MagickBooleanType WriteImage(const ImageInfo *image_info,
 
       (void) CopyMagickString(image_filename,image->filename,MagickPathExtent);
       status=OpenBlob(image_info,image,WriteBinaryBlobMode,exception);
+      (void) CopyMagickString(write_info->filename,image->filename,
+        MagickPathExtent);
       (void) CopyMagickString(image->filename, image_filename,MagickPathExtent);
       if (status != MagickFalse)
         {
           if (IsBlobSeekable(image) == MagickFalse)
             {
               /*
-                A seekable stream is required by the encoder.
+                A seekable stream is required by the encoder: it writes a
+                temporary file, which is then copied to this stream.
               */
+              stream=image->blob;
+              image->blob=CloneBlobInfo((BlobInfo *) NULL);
               write_info->adjoin=MagickTrue;
-              (void) CopyMagickString(write_info->filename,image->filename,
-                MagickPathExtent);
+              write_info->file=(FILE *) NULL;
+              write_info->stream=(StreamHandler) NULL;
               (void) AcquireUniqueFilename(image->filename);
-              temporary=MagickTrue;
             }
-          if (CloseBlob(image) == MagickFalse)
-            status=MagickFalse;
+          else
+            if (CloseBlob(image) == MagickFalse)
+              status=MagickFalse;
         }
     }
   encoder=GetImageEncoder(magick_info);
@@ -1695,22 +1729,25 @@ MagickExport MagickBooleanType WriteImage(const ImageInfo *image_info,
             }
         }
     }
-  if (temporary != MagickFalse)
+  if (stream != (BlobInfo *) NULL)
     {
+      char
+        temporary_filename[MagickPathExtent];
+
       /*
-        Copy temporary image file to permanent.
+        Copy temporary image file to the stream.
       */
-      status=OpenBlob(write_info,image,ReadBinaryBlobMode,exception);
-      if (status != MagickFalse)
-        {
-          (void) RelinquishUniqueFileResource(write_info->filename);
-          status=ImageToFile(image,write_info->filename,exception);
-        }
-      if (CloseBlob(image) == MagickFalse)
-        status=MagickFalse;
-      (void) RelinquishUniqueFileResource(image->filename);
+      (void) CopyMagickString(temporary_filename,image->filename,
+        MagickPathExtent);
       (void) CopyMagickString(image->filename,write_info->filename,
         MagickPathExtent);
+      DestroyBlob(image);
+      image->blob=stream;
+      if (FileToImage(image,temporary_filename,exception) == MagickFalse)
+        status=MagickFalse;
+      if (CloseBlob(image) == MagickFalse)
+        status=MagickFalse;
+      (void) RelinquishUniqueFileResource(temporary_filename);
     }
   if ((LocaleCompare(write_info->magick,"info") != 0) &&
       (write_info->verbose != MagickFalse))

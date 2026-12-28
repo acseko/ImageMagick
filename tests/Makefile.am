@@ -22,27 +22,27 @@ TESTS_CHECK_PGRMS = \
   tests/resize-filter-pixels \
   tests/guided-filter
 
-tests_validate_SOURCES  = tests/validate.c tests/validate.h
+tests_validate_SOURCES  = tests/validation/validate.c tests/validation/validate.h
 tests_validate_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_validate_LDFLAGS  = $(LDFLAGS)
 tests_validate_LDADD    = $(MAGICKCORE_LIBS) $(MAGICKWAND_LIBS) $(MATH_LIBS)
 
-tests_drawtest_SOURCES  = tests/drawtest.c
+tests_drawtest_SOURCES  = tests/api/drawtest.c
 tests_drawtest_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_drawtest_LDFLAGS  = $(LDFLAGS)
 tests_drawtest_LDADD    = $(MAGICKCORE_LIBS) $(MAGICKWAND_LIBS)
 
-tests_wandtest_SOURCES  = tests/wandtest.c
+tests_wandtest_SOURCES  = tests/api/wandtest.c
 tests_wandtest_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_wandtest_LDFLAGS  = $(LDFLAGS)
 tests_wandtest_LDADD    = $(MAGICKCORE_LIBS) $(MAGICKWAND_LIBS)
 
-tests_resize_filter_pixels_SOURCES = tests/resize-filter-pixels.c
+tests_resize_filter_pixels_SOURCES = tests/api/resize-filter-pixels.c
 tests_resize_filter_pixels_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_resize_filter_pixels_LDFLAGS = $(LDFLAGS)
 tests_resize_filter_pixels_LDADD = $(MAGICKCORE_LIBS) $(MATH_LIBS)
 
-tests_guided_filter_SOURCES = tests/guided-filter.c
+tests_guided_filter_SOURCES = tests/api/guided-filter.c
 tests_guided_filter_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_guided_filter_LDFLAGS = $(LDFLAGS)
 tests_guided_filter_LDADD = $(MAGICKCORE_LIBS) $(MAGICKWAND_LIBS) $(MATH_LIBS)
@@ -50,77 +50,104 @@ tests_guided_filter_LDADD = $(MAGICKCORE_LIBS) $(MAGICKWAND_LIBS) $(MATH_LIBS)
 TESTS_XFAIL_TESTS = 
 
 TESTS_TESTS = \
-  tests/cli-alpha-export.tap \
-  tests/cli-bgr.tap \
-  tests/cli-bmp.tap \
-  tests/cli-colorspace.tap \
-  tests/cli-compose-formulas.tap \
-  tests/cli-distort.tap \
-  tests/cli-djvu.tap \
-  tests/cli-dpx.tap \
-  tests/cli-exif.tap \
-  tests/cli-exif-color.tap \
-  tests/cli-exr.tap \
-  tests/cli-fx.tap \
-  tests/cli-gif.tap \
-  tests/cli-heic.tap \
-  tests/cli-icon.tap \
-  tests/cli-jpeg.tap \
-  tests/cli-mogrify.tap \
-  tests/cli-morphology.tap \
-  tests/cli-pcx.tap \
-  tests/cli-pipe.tap \
-  tests/cli-png.tap \
-  tests/cli-policy.tap \
-  tests/cli-property.tap \
-  tests/cli-psd.tap \
-  tests/cli-reader-blob-size.tap \
-  tests/cli-reader-size-overflows.tap \
-  tests/cli-svg.tap \
-  tests/cli-retinex.tap \
-  tests/cli-similarity.tap \
-  tests/cli-statistic.tap \
-  tests/cli-tiff.tap \
-  tests/cli-uhdr.tap \
-  tests/cli-uhdr-encoder.tap \
-  tests/cli-uhdr-resize-filter.tap \
-  tests/cli-webp-animation.tap \
-  tests/cli-webp.tap \
-  tests/cli-xcf.tap \
-  tests/cli-xmp.tap \
-  tests/cli-video.tap \
-  tests/validate-colorspace.tap \
-  tests/validate-compare.tap \
-  tests/validate-composite.tap \
-  tests/validate-convert.tap \
-  tests/validate-formats-disk.tap \
-  tests/validate-formats-map.tap \
-  tests/validate-formats-memory.tap \
-  tests/validate-identify.tap \
-  tests/validate-import.tap \
-  tests/validate-magick.tap \
-  tests/validate-montage.tap \
-  tests/validate-stream.tap \
-  tests/drawtest.tap \
-  tests/guided-filter.tap \
-  tests/resize-filter-pixels.tap \
-  tests/wandtest.tap
+  tests/cli/coders/ase.tap \
+  tests/cli/options/alpha.tap \
+  tests/cli/coders/bgr.tap \
+  tests/cli/coders/bmp.tap \
+  tests/cli/options/chop-splice.tap \
+  tests/cli/options/colors.tap \
+  tests/cli/options/colorspace.tap \
+  tests/cli/options/colormap.tap \
+  tests/cli/options/compose-formulas.tap \
+  tests/cli/options/cycle.tap \
+  tests/cli/options/direction.tap \
+  tests/cli/options/distort.tap \
+  tests/cli/options/draw-image.tap \
+  tests/cli/coders/dds.tap \
+  tests/cli/coders/djvu.tap \
+  tests/cli/coders/dpx.tap \
+  tests/cli/encoder-stream.tap \
+  tests/cli/profiles/exif.tap \
+  tests/cli/profiles/exif-color.tap \
+  tests/cli/coders/exr.tap \
+  tests/cli/coders/fl32.tap \
+  tests/cli/fx.tap \
+  tests/cli/coders/gif.tap \
+  tests/cli/gzip.tap \
+  tests/cli/coders/gray.tap \
+  tests/cli/coders/hdr.tap \
+  tests/cli/coders/heic.tap \
+  tests/cli/coders/icon.tap \
+  tests/cli/coders/ipl.tap \
+  tests/cli/coders/jpeg.tap \
+  tests/cli/mogrify.tap \
+  tests/cli/options/montage-tile.tap \
+  tests/cli/options/morphology.tap \
+  tests/cli/coders/miff.tap \
+  tests/cli/coders/palm.tap \
+  tests/cli/coders/pam.tap \
+  tests/cli/coders/pcx.tap \
+  tests/cli/coders/pdb.tap \
+  tests/cli/coders/pict.tap \
+  tests/cli/pipe.tap \
+  tests/cli/coders/pnm.tap \
+  tests/cli/coders/png.tap \
+  tests/cli/policy.tap \
+  tests/cli/property.tap \
+  tests/cli/coders/ps.tap \
+  tests/cli/coders/psd.tap \
+  tests/cli/reader-blob-size.tap \
+  tests/cli/options/read-write.tap \
+  tests/cli/coders/svg.tap \
+  tests/cli/options/retinex.tap \
+  tests/cli/coders/rla.tap \
+  tests/cli/similarity.tap \
+  tests/cli/coders/sixel.tap \
+  tests/cli/coders/sct.tap \
+  tests/cli/options/statistic.tap \
+  tests/cli/coders/sun.tap \
+  tests/cli/coders/tiff.tap \
+  tests/cli/coders/txt.tap \
+  tests/cli/coders/uhdr.tap \
+  tests/cli/coders/uhdr-encoder.tap \
+  tests/cli/coders/uhdr-resize-filter.tap \
+  tests/cli/coders/webp-animation.tap \
+  tests/cli/coders/webp.tap \
+  tests/cli/coders/xcf.tap \
+  tests/cli/profiles/xmp.tap \
+  tests/cli/coders/video.tap \
+  tests/validation/validate-colorspace.tap \
+  tests/validation/validate-compare.tap \
+  tests/validation/validate-composite.tap \
+  tests/validation/validate-convert.tap \
+  tests/validation/validate-formats-disk.tap \
+  tests/validation/validate-formats-map.tap \
+  tests/validation/validate-formats-memory.tap \
+  tests/validation/validate-identify.tap \
+  tests/validation/validate-import.tap \
+  tests/validation/validate-magick.tap \
+  tests/validation/validate-montage.tap \
+  tests/validation/validate-stream.tap \
+  tests/api/drawtest.tap \
+  tests/api/guided-filter.tap \
+  tests/api/resize-filter-pixels.tap \
+  tests/api/wandtest.tap
 
 TESTS_EXTRA_DIST = \
   tests/common.shi \
-  tests/rose.pnm \
-  tests/cli-uhdr-iptc.jpg \
-  tests/input_svg_font_shorthand.svg \
-  tests/input_svg_gradient_transform.svg \
-  tests/input_svg_inline_style.svg \
-  tests/input_256c.miff \
-  tests/input_bilevel.miff \
-  tests/input_gray.miff \
-  tests/input_gray_opacity.xcf \
-  tests/input_rgb_opacity.xcf \
-  tests/input_truecolor.miff \
-  tests/sequence.miff \
-  tests/resize-filter-pixels.q16.txt \
+  tests/input/rose.pnm \
+  tests/input/cli-uhdr-iptc.jpg \
+  tests/input/svg_font_shorthand.svg \
+  tests/input/svg_gradient_transform.svg \
+  tests/input/svg_inline_style.svg \
+  tests/input/256c.miff \
+  tests/input/bilevel.miff \
+  tests/input/gray.miff \
+  tests/input/gray_opacity.xcf \
+  tests/input/rgb_opacity.xcf \
+  tests/input/truecolor.miff \
+  tests/input/sequence.miff \
+  tests/input/resize-filter-pixels.q16.txt \
   $(TESTS_TESTS)
 
 TESTS_CLEANFILES = \

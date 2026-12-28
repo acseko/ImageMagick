@@ -782,7 +782,8 @@ MagickExport LinkedListInfo *GetConfigureOptions(const char *filename,
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %
 %  GetConfigurePaths() returns any Magick configuration paths associated
-%  with the specified filename.
+%  with the specified filename.  The current directory is never searched for
+%  delegates.xml, because it defines commands to execute.
 %
 %  The format of the GetConfigurePaths method is:
 %
@@ -852,6 +853,16 @@ static void AppendUserConfigurePaths(LinkedListInfo *paths)
     }
 }
 
+static inline MagickBooleanType IsCurrentDirectorySearched(const char *filename)
+{
+  /*
+    Delegates are commands to execute: do not accept them from whoever can write
+    to the current directory.
+  */
+  return(LocaleCompare(filename,"delegates.xml") != 0 ? MagickTrue :
+    MagickFalse);
+}
+
 MagickExport LinkedListInfo *GetConfigurePaths(const char *filename,
   ExceptionInfo *exception)
 {
@@ -893,7 +904,12 @@ MagickExport LinkedListInfo *GetConfigurePaths(const char *filename,
           if ((q >= path) && (*q != *DirectorySeparator))
             (void) ConcatenateMagickString(path,DirectorySeparator,
               MagickPathExtent);
-          (void) AppendConfigurePath(paths,path);
+          /*
+            An empty element is the current directory.
+          */
+          if ((*path != '\0') ||
+              (IsCurrentDirectorySearched(filename) != MagickFalse))
+            (void) AppendConfigurePath(paths,path);
           p=strchr(p,DirectoryListSeparator);
           if (p != (char *) NULL)
             p++;
@@ -990,7 +1006,8 @@ MagickExport LinkedListInfo *GetConfigurePaths(const char *filename,
   /*
     Search current directory.
   */
-  (void) AppendConfigurePath(paths,"");
+  if (IsCurrentDirectorySearched(filename) != MagickFalse)
+    (void) AppendConfigurePath(paths,"");
 #endif
   /*
     Search the per-user configuration directories.
@@ -1121,8 +1138,9 @@ static MagickBooleanType IsConfigureCacheInstantiated(ExceptionInfo *exception)
 %
 %  IsUserConfigureFile() returns MagickTrue if the path, as returned by
 %  GetConfigureOptions(), names a configuration file in one of the per-user
-%  configuration directories (e.g. $HOME/.config/ImageMagick).  These files are
-%  under the control of the user rather than the administrator.
+%  configuration directories (e.g. $HOME/.config/ImageMagick) or in the current
+%  directory.  These files are under the control of the user, or of whoever can
+%  write to the current directory, rather than the administrator.
 %
 %  The format of the IsUserConfigureFile method is:
 %
@@ -1153,6 +1171,14 @@ MagickPrivate MagickBooleanType IsUserConfigureFile(const char *path,
 
   if ((path == (const char *) NULL) || (filename == (const char *) NULL))
     return(MagickFalse);
+  /*
+    A bare filename was found by searching the current directory: uninstalled
+    builds always search it, and any build does if $MAGICK_CONFIGURE_PATH has an
+    empty element.  (An embedded Windows resource also has a bare filename, but
+    is only consulted if there is no other file for it to relax.)
+  */
+  if (strcmp(path,filename) == 0)
+    return(MagickTrue);
   paths=NewLinkedList(0);
   AppendUserConfigurePaths(paths);
   status=MagickFalse;

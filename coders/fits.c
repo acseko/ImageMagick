@@ -210,11 +210,8 @@ static inline double GetFITSPixelRange(const size_t depth)
 static MagickBooleanType IsFITSDataAvailable(Image *image,
   const MagickSizeType number_pixels,const int bits_per_pixel)
 {
-  MagickOffsetType
-    offset;
-
   MagickSizeType
-    blob_size,
+    available,
     bytes_per_pixel;
 
   /*
@@ -223,11 +220,8 @@ static MagickBooleanType IsFITSDataAvailable(Image *image,
   bytes_per_pixel=(MagickSizeType) (MagickAbsoluteValue(bits_per_pixel)/8);
   if (bytes_per_pixel == 0)
     return(MagickFalse);
-  offset=TellBlob(image);
-  blob_size=GetBlobSize(image);
-  if ((offset < 0) || ((MagickSizeType) offset > blob_size))
-    return(MagickFalse);
-  if (number_pixels > ((blob_size-(MagickSizeType) offset)/bytes_per_pixel))
+  if ((GetBlobRemainingSize(image,&available) != MagickFalse) &&
+      (number_pixels > (available/bytes_per_pixel)))
     return(MagickFalse);
   return(MagickTrue);
 }
@@ -1020,9 +1014,14 @@ static MagickBooleanType WriteFITSImage(const ImageInfo *image_info,
     quantum_info=DestroyQuantumInfo(quantum_info);
     if (status == MagickFalse)
       break;
-    length=(size_t) (FITSBlocksize-TellBlob(image) % FITSBlocksize);
-    if (length != FITSBlocksize)
+    /*
+      Pad the pixels to a whole number of blocks.
+    */
+    length=(size_t) (((MagickSizeType) (is_gray != MagickFalse ? 1 : 3)*
+      image->rows*length) % FITSBlocksize);
+    if (length != 0)
       {
+        length=FITSBlocksize-length;
         (void) memset(fits_info,0,length*sizeof(*fits_info));
         (void) WriteBlob(image,length,(unsigned char *) fits_info);
       }

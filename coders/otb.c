@@ -168,9 +168,13 @@ static Image *ReadOTBImage(const ImageInfo *image_info,ExceptionInfo *exception)
       (void) CloseBlob(image);
       return(GetFirstImageInList(image));
     }
-  if ((image->columns > GetBlobSize(image)) ||
-      (image->rows > GetBlobSize(image)))
-    ThrowReaderException(CorruptImageError,"InsufficientImageDataInFile");
+  {
+    MagickSizeType available;
+
+    if ((GetBlobRemainingSize(image,&available) != MagickFalse) &&
+        (image->rows > (available/((image->columns+7)/8))))
+      ThrowReaderException(CorruptImageError,"InsufficientImageDataInFile");
+  }
   status=SetImageExtent(image,image->columns,image->rows,exception);
   if (status == MagickFalse)
     return(DestroyImageList(image));
