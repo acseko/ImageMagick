@@ -50,12 +50,17 @@ tests_guided_filter_LDADD = $(MAGICKCORE_LIBS) $(MAGICKWAND_LIBS) $(MATH_LIBS)
 TESTS_XFAIL_TESTS = 
 
 TESTS_TESTS = \
+  tests/cli/coders/aai.tap \
   tests/cli/coders/ase.tap \
   tests/cli/options/alpha.tap \
   tests/cli/coders/bgr.tap \
   tests/cli/coders/bmp.tap \
+  tests/cli/options/cdl.tap \
   tests/cli/options/chop-splice.tap \
+  tests/cli/coders/cmyk.tap \
+  tests/cli/options/coalesce.tap \
   tests/cli/options/colors.tap \
+  tests/cli/options/colorize.tap \
   tests/cli/options/colorspace.tap \
   tests/cli/options/colormap.tap \
   tests/cli/options/compose-formulas.tap \
@@ -63,6 +68,8 @@ TESTS_TESTS = \
   tests/cli/options/direction.tap \
   tests/cli/options/distort.tap \
   tests/cli/options/draw-image.tap \
+  tests/cli/options/gray-colors.tap \
+  tests/cli/coders/dcm.tap \
   tests/cli/coders/dds.tap \
   tests/cli/coders/djvu.tap \
   tests/cli/coders/dpx.tap \
@@ -88,6 +95,7 @@ TESTS_TESTS = \
   tests/cli/coders/pam.tap \
   tests/cli/coders/pcx.tap \
   tests/cli/coders/pdb.tap \
+  tests/cli/coders/pgx.tap \
   tests/cli/coders/pict.tap \
   tests/cli/pipe.tap \
   tests/cli/coders/pnm.tap \
@@ -98,6 +106,7 @@ TESTS_TESTS = \
   tests/cli/coders/psd.tap \
   tests/cli/reader-blob-size.tap \
   tests/cli/options/read-write.tap \
+  tests/cli/options/region.tap \
   tests/cli/coders/svg.tap \
   tests/cli/options/retinex.tap \
   tests/cli/coders/rla.tap \
@@ -107,6 +116,7 @@ TESTS_TESTS = \
   tests/cli/options/statistic.tap \
   tests/cli/coders/sun.tap \
   tests/cli/coders/tiff.tap \
+  tests/cli/options/trim.tap \
   tests/cli/coders/txt.tap \
   tests/cli/coders/uhdr.tap \
   tests/cli/coders/uhdr-encoder.tap \
@@ -116,6 +126,7 @@ TESTS_TESTS = \
   tests/cli/coders/xcf.tap \
   tests/cli/profiles/xmp.tap \
   tests/cli/coders/video.tap \
+  tests/cli/coders/viff.tap \
   tests/validation/validate-colorspace.tap \
   tests/validation/validate-compare.tap \
   tests/validation/validate-composite.tap \

@@ -302,11 +302,11 @@ static const char *CompositeOperatorToPSDBlendMode(const Image *image)
 
 /*
   For some reason Photoshop seems to blend semi-transparent pixels with white.
-  This method reverts the blending. This can be disabled by setting the
-  option 'psd:alpha-unblend' to off.
+  This method reverts the blending, or applies it when the image is written.
+  This can be disabled by setting the option 'psd:alpha-unblend' to off.
 */
 static MagickBooleanType CorrectPSDAlphaBlend(const ImageInfo *image_info,
-  Image *image,ExceptionInfo* exception)
+  Image *image,const MagickBooleanType revert,ExceptionInfo* exception)
 {
   const char
     *option;
@@ -317,8 +317,9 @@ static MagickBooleanType CorrectPSDAlphaBlend(const ImageInfo *image_info,
   ssize_t
     y;
 
-  if ((image->alpha_trait != BlendPixelTrait) ||
-      (image->colorspace != sRGBColorspace))
+  if ((image->alpha_trait == UndefinedPixelTrait) ||
+      ((image->colorspace != sRGBColorspace) &&
+       (IsGrayColorspace(image->colorspace) == MagickFalse)))
     return(MagickTrue);
   option=GetImageOption(image_info,"psd:alpha-unblend");
   if (IsStringFalse(option) != MagickFalse)
@@ -358,9 +359,15 @@ static MagickBooleanType CorrectPSDAlphaBlend(const ImageInfo *image_info,
           for (i=0; i < (ssize_t) GetPixelChannels(image); i++)
           {
             PixelChannel channel = GetPixelChannelChannel(image,i);
-            if (channel != AlphaPixelChannel)
+            if ((channel != RedPixelChannel) &&
+                (channel != GreenPixelChannel) && (channel != BluePixelChannel))
+              continue;
+            if (revert == MagickFalse)
               q[i]=ClampToQuantum(((double) q[i]-((1.0-gamma)*(double)
                 QuantumRange))/gamma);
+            else
+              q[i]=ClampToQuantum(gamma*(double) q[i]+(1.0-gamma)*(double)
+                QuantumRange);
           }
         }
       q+=(ptrdiff_t) GetPixelChannels(image);
@@ -972,9 +979,10 @@ static inline void SetPSDPixel(Image *image,const PixelChannel channel,
 
       if (channel == GrayPixelChannel)
         {
-          index=(ssize_t) pixel;
-          if (packet_size == 1)
-            index=(ssize_t) ScaleQuantumToChar((Quantum) index);
+          if ((packet_size == 2) && (image->colors > 256))
+            index=(ssize_t) ScaleQuantumToShort(pixel);
+          else
+            index=(ssize_t) ScaleQuantumToChar(pixel);
           index=ConstrainColormapIndex(image,index,exception);
           SetPixelIndex(image,(Quantum) index,q);
         }
@@ -2438,7 +2446,16 @@ static MagickBooleanType ReadPSDMergedImage(const ImageInfo *image_info,
           image->filename);
     }
 
-  status=SetPSDMetaChannels(image,psd_info,psd_info->channels,exception);
+  /*
+    A colormap entry has a single alpha value: use a DirectClass image.
+  */
+  status=MagickTrue;
+  if ((psd_info->mode == GrayscaleMode) &&
+      (image->storage_class == PseudoClass) &&
+      (image->alpha_trait != UndefinedPixelTrait))
+    status=SetImageStorageClass(image,DirectClass,exception);
+  if (status != MagickFalse)
+    status=SetPSDMetaChannels(image,psd_info,psd_info->channels,exception);
   if (status != MagickFalse)
     {
       for (i=0; i < (ssize_t) psd_info->channels; i++)
@@ -2473,7 +2490,7 @@ static MagickBooleanType ReadPSDMergedImage(const ImageInfo *image_info,
     status=NegateCMYK(image,exception);
 
   if (status != MagickFalse)
-    status=CorrectPSDAlphaBlend(image_info,image,exception);
+    status=CorrectPSDAlphaBlend(image_info,image,MagickFalse,exception);
 
   sizes=(MagickOffsetType *) RelinquishMagickMemory(sizes);
 
@@ -3227,7 +3244,8 @@ static size_t WritePSDChannel(const PSDInfo *psd_info,
     }
   monochrome=IsImageMonochrome(image) && (image->depth == 1) ?
     MagickTrue : MagickFalse;
-  layer->depth=monochrome != MagickFalse ? 1 : image->depth > 8 ? 16 : 8;
+  layer->depth=monochrome != MagickFalse ? 1 : (image->depth > 8) &&
+    (quantum_type != IndexQuantum) ? 16 : 8;
   quantum_info=AcquireQuantumInfo(image_info,layer);
   if (quantum_info == (QuantumInfo *) NULL)
     return(0);
@@ -4029,6 +4047,19 @@ ModuleExport MagickBooleanType WritePSDLayers(Image * image,
     exception);
 }
 
+static MagickBooleanType IsPSDImageGray(const Image *image,
+  ExceptionInfo *exception)
+{
+  /*
+    A color image with an ICC profile won't be converted to grayscale.
+  */
+  if ((GetImageProfile(image,"icc") != (StringInfo *) NULL) &&
+      (IsGrayColorspace(image->colorspace) == MagickFalse))
+    return(MagickFalse);
+  return(IdentifyImageGray(image,exception) != UndefinedType ? MagickTrue :
+    MagickFalse);
+}
+
 static MagickBooleanType SyncPSDLayers(const ImageInfo *image_info,
   Image *image,ExceptionInfo *exception)
 {
@@ -4053,7 +4084,7 @@ static MagickBooleanType SyncPSDLayers(const ImageInfo *image_info,
   {
     if (next->depth > 8)
       depth=16;
-    if (IdentifyImageGray(next,exception) == UndefinedType)
+    if (IsPSDImageGray(next,exception) == MagickFalse)
       gray=MagickFalse;
   }
   colorspace=sRGBColorspace;
@@ -4136,9 +4167,14 @@ static MagickBooleanType WritePSDImage(const ImageInfo *image_info,
           return(MagickFalse);
         }
     }
-  if ((GetImageProfile(image,"icc") == (StringInfo *) NULL) &&
-      (layered != MagickFalse ? IsImageGray(image) :
-       SetImageGray(image,exception)) != MagickFalse)
+  if (layered == MagickFalse)
+    {
+      if (IsPSDImageGray(image,exception) != MagickFalse)
+        (void) SetImageGray(image,exception);
+      else
+        image->type=UndefinedType;
+    }
+  if (IsImageGray(image) != MagickFalse)
     num_channels=1;
   else
     if ((image_info->type != TrueColorType) &&
@@ -4267,12 +4303,16 @@ static MagickBooleanType WritePSDImage(const ImageInfo *image_info,
       CompressionType
         compression;
 
+      Image
+        *merged_image;
+
       MagickOffsetType
         size_offset;
 
       size_t
         size = 0;
 
+      merged_image=image;
       size_offset=TellBlob(image);
       (void) SetPSDSize(&psd_info,image,0);
       option=GetImageOption(image_info,"psd:write-layers");
@@ -4283,6 +4323,16 @@ static MagickBooleanType WritePSDImage(const ImageInfo *image_info,
           (void) WritePSDSize(&psd_info,image,size+
             (psd_info.version == 1 ? 8 : 12),size_offset);
           (void) WriteBlobMSBLong(image,0);  /* user mask data */
+          if (image->alpha_trait != UndefinedPixelTrait)
+            {
+              merged_image=CloneImage(image,0,0,MagickTrue,exception);
+              if (merged_image == (Image *) NULL)
+                ThrowWriterException(ResourceLimitError,
+                  "MemoryAllocationFailed");
+              if (CorrectPSDAlphaBlend(image_info,merged_image,MagickTrue,
+                    exception) == MagickFalse)
+                status=MagickFalse;
+            }
         }
       /*
         Write composite image.
@@ -4292,9 +4342,12 @@ static MagickBooleanType WritePSDImage(const ImageInfo *image_info,
         image->compression=image_info->compression;
       if (image->compression == ZipCompression)
         image->compression=RLECompression;
-      if (WritePSDChannels(&psd_info,image_info,image,image,0,MagickFalse,exception) == 0)
+      if (WritePSDChannels(&psd_info,image_info,image,merged_image,0,
+            MagickFalse,exception) == 0)
         status=MagickFalse;
       image->compression=compression;
+      if (merged_image != image)
+        merged_image=DestroyImage(merged_image);
     }
   if (CloseBlob(image) == MagickFalse)
     status=MagickFalse;
