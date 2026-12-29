@@ -68,6 +68,7 @@ TESTS_TESTS = \
   tests/cli/options/direction.tap \
   tests/cli/options/distort.tap \
   tests/cli/options/draw-image.tap \
+  tests/cli/options/features.tap \
   tests/cli/options/gray-colors.tap \
   tests/cli/coders/dcm.tap \
   tests/cli/coders/dds.tap \
@@ -87,9 +88,12 @@ TESTS_TESTS = \
   tests/cli/coders/icon.tap \
   tests/cli/coders/ipl.tap \
   tests/cli/coders/jpeg.tap \
+  tests/cli/coders/mat.tap \
   tests/cli/mogrify.tap \
+  tests/cli/options/limit.tap \
   tests/cli/options/montage-tile.tap \
   tests/cli/options/morphology.tap \
+  tests/cli/coders/mat-compressed.tap \
   tests/cli/coders/miff.tap \
   tests/cli/coders/palm.tap \
   tests/cli/coders/pam.tap \
@@ -106,6 +110,7 @@ TESTS_TESTS = \
   tests/cli/coders/psd.tap \
   tests/cli/reader-blob-size.tap \
   tests/cli/options/read-write.tap \
+  tests/cli/options/regard-warnings.tap \
   tests/cli/options/region.tap \
   tests/cli/coders/svg.tap \
   tests/cli/options/retinex.tap \
@@ -123,6 +128,7 @@ TESTS_TESTS = \
   tests/cli/coders/uhdr-resize-filter.tap \
   tests/cli/coders/webp-animation.tap \
   tests/cli/coders/webp.tap \
+  tests/cli/coders/wpg.tap \
   tests/cli/coders/xcf.tap \
   tests/cli/profiles/xmp.tap \
   tests/cli/coders/video.tap \

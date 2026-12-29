@@ -1059,6 +1059,8 @@ MATLAB_KO:
         continue;  /* skip another objects. */
       }
 
+    if(image!=image2)
+      (void) ReadBlobXXXLong(image2);  /* size of the decompressed object */
     MATLAB_HDR.unknown1 = ReadBlobXXXLong(image2);
     MATLAB_HDR.unknown2 = ReadBlobXXXLong(image2);
 
@@ -1067,8 +1069,6 @@ MATLAB_KO:
     MATLAB_HDR.StructureFlag = (MATLAB_HDR.unknown5>>8) & 0xFF;
 
     MATLAB_HDR.unknown3 = ReadBlobXXXLong(image2);
-    if(image!=image2)
-      MATLAB_HDR.unknown4 = ReadBlobXXXLong(image2);  /* ??? don't understand why ?? */
     MATLAB_HDR.unknown4 = ReadBlobXXXLong(image2);
     MATLAB_HDR.DimFlag = ReadBlobXXXLong(image2);
     MATLAB_HDR.SizeX = ReadBlobXXXLong(image2);
@@ -1157,7 +1157,7 @@ MATLAB_KO:
     {
       case 0:
         size = ReadBlobXXXLong(image2);  /* Object name string size */
-        size = 4 * (((size_t) size + 3 + 1) / 4);
+        size = 8 * (((size_t) size + 7) / 8);  /* padded to 8 bytes */
         (void) SeekBlob(image2, (MagickOffsetType) size, SEEK_CUR);
         break;
       case 1:
