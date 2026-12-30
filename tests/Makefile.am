@@ -91,8 +91,11 @@ TESTS_TESTS = \
   tests/cli/coders/ipl.tap \
   tests/cli/coders/jpeg.tap \
   tests/cli/coders/mat.tap \
+  tests/cli/options/mean-shift.tap \
   tests/cli/mogrify.tap \
   tests/cli/options/limit.tap \
+  tests/cli/options/kuwahara.tap \
+  tests/cli/options/linear-stretch.tap \
   tests/cli/options/montage-tile.tap \
   tests/cli/options/morphology.tap \
   tests/cli/coders/mat-compressed.tap \
@@ -125,6 +128,7 @@ TESTS_TESTS = \
   tests/cli/options/statistic.tap \
   tests/cli/coders/sun.tap \
   tests/cli/coders/tiff.tap \
+  tests/cli/options/transpose.tap \
   tests/cli/options/trim.tap \
   tests/cli/coders/txt.tap \
   tests/cli/coders/yaml.tap \
