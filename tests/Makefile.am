@@ -56,6 +56,7 @@ TESTS_TESTS = \
   tests/cli/coders/bgr.tap \
   tests/cli/coders/bmp.tap \
   tests/cli/options/cdl.tap \
+  tests/cli/options/charcoal.tap \
   tests/cli/options/chop-splice.tap \
   tests/cli/coders/cmyk.tap \
   tests/cli/options/coalesce.tap \
@@ -75,6 +76,7 @@ TESTS_TESTS = \
   tests/cli/coders/djvu.tap \
   tests/cli/coders/dpx.tap \
   tests/cli/encoder-stream.tap \
+  tests/cli/options/evaluate.tap \
   tests/cli/profiles/exif.tap \
   tests/cli/profiles/exif-color.tap \
   tests/cli/coders/exr.tap \
@@ -115,6 +117,8 @@ TESTS_TESTS = \
   tests/cli/coders/svg.tap \
   tests/cli/options/retinex.tap \
   tests/cli/coders/rla.tap \
+  tests/cli/options/sample.tap \
+  tests/cli/options/sketch.tap \
   tests/cli/similarity.tap \
   tests/cli/coders/sixel.tap \
   tests/cli/coders/sct.tap \
@@ -123,6 +127,7 @@ TESTS_TESTS = \
   tests/cli/coders/tiff.tap \
   tests/cli/options/trim.tap \
   tests/cli/coders/txt.tap \
+  tests/cli/coders/yaml.tap \
   tests/cli/coders/uhdr.tap \
   tests/cli/coders/uhdr-encoder.tap \
   tests/cli/coders/uhdr-resize-filter.tap \
@@ -161,10 +166,12 @@ TESTS_EXTRA_DIST = \
   tests/input/bilevel.miff \
   tests/input/gray.miff \
   tests/input/gray_opacity.xcf \
+  tests/input/layer_offsets.xcf \
   tests/input/premultiplied_alpha.avif \
   tests/input/rgb_opacity.xcf \
   tests/input/truecolor.miff \
   tests/input/sequence.miff \
+  tests/input/sketch.miff \
   tests/input/resize-filter-pixels.q16.txt \
   $(TESTS_TESTS)
 

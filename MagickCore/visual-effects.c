@@ -60,6 +60,7 @@
 #include "MagickCore/color-private.h"
 #include "MagickCore/colorspace-private.h"
 #include "MagickCore/composite.h"
+#include "MagickCore/composite-private.h"
 #include "MagickCore/decorate.h"
 #include "MagickCore/distort.h"
 #include "MagickCore/draw.h"
@@ -436,9 +437,19 @@ MagickExport Image *BlueShiftImage(const Image *image,const double factor,
 %                                                                             %
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %
-%  CharcoalImage() creates a new image that is a copy of an existing one with
-%  the edge highlighted.  It allocates the memory necessary for the new Image
-%  structure and returns a pointer to the new image.
+%  CharcoalImage() simulates a charcoal drawing.  Three layers are combined:
+%
+%    o strokes: contours are found with the local standard deviation of the
+%      intensity.  It responds equally to either side of an edge, so strokes
+%      are centered on the contour and thin dark lines stay solid.
+%
+%    o tone: shadows are filled in with soft shading.
+%
+%    o tooth: the grain of the paper breaks up partial coverage.  Bare paper
+%      stays white and the heaviest strokes stay solid.  The grain depends only
+%      on the pixel location, so results are reproducible.
+%
+%  Any transparency in the image is preserved.
 %
 %  The format of the CharcoalImage method is:
 %
@@ -449,22 +460,78 @@ MagickExport Image *BlueShiftImage(const Image *image,const double factor,
 %
 %    o image: the image.
 %
-%    o radius: the radius of the pixel neighborhood.
+%    o radius: the radius of the pixel neighborhood.  Larger values give
+%      broader strokes.
 %
-%    o sigma: the standard deviation of the Gaussian, in pixels.
+%    o sigma: the standard deviation of the Gaussian, in pixels, that softens
+%      the strokes and shading.
 %
 %    o exception: return any errors or warnings in this structure.
 %
 */
+
+static inline double CharcoalNoise(const ssize_t x,const ssize_t y)
+{
+  MagickSizeType
+    hash;
+
+  /*
+    Map a pixel location to a repeatable value in [0,1).
+  */
+  hash=(MagickSizeType) x*MagickULLConstant(0x9e3779b97f4a7c15)+
+    (MagickSizeType) y*MagickULLConstant(0xc2b2ae3d27d4eb4f);
+  hash=(hash ^ (hash >> 30))*MagickULLConstant(0xbf58476d1ce4e5b9);
+  hash=(hash ^ (hash >> 27))*MagickULLConstant(0x94d049bb133111eb);
+  hash^=hash >> 31;
+  return((double) (hash >> 32)/4294967296.0);
+}
+
+static inline double CharcoalTooth(const ssize_t x,const ssize_t y)
+{
+  /*
+    Paper tooth in [0,1): random grain softened with a 3x3 binomial filter.
+  */
+  return((CharcoalNoise(x-1,y-1)+CharcoalNoise(x+1,y-1)+
+    CharcoalNoise(x-1,y+1)+CharcoalNoise(x+1,y+1)+2.0*(CharcoalNoise(x,y-1)+
+    CharcoalNoise(x-1,y)+CharcoalNoise(x+1,y)+CharcoalNoise(x,y+1))+
+    4.0*CharcoalNoise(x,y))/16.0);
+}
+
 MagickExport Image *CharcoalImage(const Image *image,const double radius,
   const double sigma,ExceptionInfo *exception)
 {
+#define CharcoalImageTag  "Charcoal/Image"
+#define CharcoalMinimumContrast  0.05
+#define CharcoalToneStrength  0.5
+#define CharcoalToothStrength  2.6
+
+  CacheView
+    *charcoal_view,
+    *stroke_view,
+    *tone_view;
+
+  double
+    gain,
+    mean,
+    standard_deviation;
+
   Image
     *charcoal_image,
-    *edge_image;
+    *edge_image,
+    *stroke_image,
+    *tone_image;
 
   MagickBooleanType
     status;
+
+  MagickOffsetType
+    progress;
+
+  size_t
+    width;
+
+  ssize_t
+    y;
 
   assert(image != (Image *) NULL);
   assert(image->signature == MagickCoreSignature);
@@ -472,27 +539,154 @@ MagickExport Image *CharcoalImage(const Image *image,const double radius,
   assert(exception->signature == MagickCoreSignature);
   if (IsEventLogging() != MagickFalse)
     (void) LogMagickEvent(TraceEvent,GetMagickModule(),"%s",image->filename);
-  edge_image=EdgeImage(image,radius,exception);
-  if (edge_image == (Image *) NULL)
-    return((Image *) NULL);
-  edge_image->alpha_trait=UndefinedPixelTrait;
-  charcoal_image=(Image *) NULL;
-  status=ClampImage(edge_image,exception);
-  if (status != MagickFalse)
-    charcoal_image=BlurImage(edge_image,radius,sigma,exception);
-  edge_image=DestroyImage(edge_image);
+  /*
+    Reduce the image to its perceptual intensity as seen on white paper.
+  */
+  charcoal_image=CloneImage(image,0,0,MagickTrue,exception);
   if (charcoal_image == (Image *) NULL)
     return((Image *) NULL);
-  status=NormalizeImage(charcoal_image,exception);
-  if (status != MagickFalse)
-    status=NegateImage(charcoal_image,MagickFalse,exception);
+  (void) SetPixelChannelMask(charcoal_image,AllChannels);
+  status=TransformImageColorspace(charcoal_image,sRGBColorspace,exception);
+  if ((status != MagickFalse) &&
+      ((charcoal_image->alpha_trait & BlendPixelTrait) != 0))
+    {
+      (void) QueryColorCompliance("#ffffff",AllCompliance,
+        &charcoal_image->background_color,exception);
+      status=SetImageAlphaChannel(charcoal_image,RemoveAlphaChannel,exception);
+      charcoal_image->background_color=image->background_color;
+    }
   if (status != MagickFalse)
     status=GrayscaleImage(charcoal_image,image->intensity,exception);
+  if (status != MagickFalse)
+    status=TransformImageColorspace(charcoal_image,GRAYColorspace,exception);
+  if (status != MagickFalse)
+    status=ClampImage(charcoal_image,exception);
+  if (status == MagickFalse)
+    return(DestroyImage(charcoal_image));
+  /*
+    Find the contours and soften both the contours and shading.
+  */
+  width=GetOptimalKernelWidth1D(radius,0.5);
+  edge_image=StatisticImage(charcoal_image,StandardDeviationStatistic,width,
+    width,exception);
+  if (edge_image == (Image *) NULL)
+    return(DestroyImage(charcoal_image));
+  stroke_image=BlurImage(edge_image,radius,sigma,exception);
+  edge_image=DestroyImage(edge_image);
+  if (stroke_image == (Image *) NULL)
+    return(DestroyImage(charcoal_image));
+  tone_image=BlurImage(charcoal_image,radius,sigma,exception);
+  if (tone_image == (Image *) NULL)
+    {
+      stroke_image=DestroyImage(stroke_image);
+      return(DestroyImage(charcoal_image));
+    }
+  status=GetImageMean(stroke_image,&mean,&standard_deviation,exception);
+  if (status == MagickFalse)
+    {
+      tone_image=DestroyImage(tone_image);
+      stroke_image=DestroyImage(stroke_image);
+      return(DestroyImage(charcoal_image));
+    }
+  /*
+    Scale the strongest contours to full pressure.  The lower bound on the
+    contrast prevents noise or a faint contour from turning into a bold stroke.
+  */
+  gain=MagickSafeReciprocal(MagickMax(mean+2.0*standard_deviation,
+    CharcoalMinimumContrast*(double) QuantumRange));
+  /*
+    Charcoal image.
+  */
+  progress=0;
+  stroke_view=AcquireVirtualCacheView(stroke_image,exception);
+  tone_view=AcquireVirtualCacheView(tone_image,exception);
+  charcoal_view=AcquireAuthenticCacheView(charcoal_image,exception);
+#if defined(MAGICKCORE_OPENMP_SUPPORT)
+  #pragma omp parallel for schedule(static) shared(progress,status) \
+    magick_number_threads(image,charcoal_image,charcoal_image->rows,1)
+#endif
+  for (y=0; y < (ssize_t) charcoal_image->rows; y++)
+  {
+    const Quantum
+      *magick_restrict p,
+      *magick_restrict r;
+
+    Quantum
+      *magick_restrict q;
+
+    ssize_t
+      x;
+
+    if (status == MagickFalse)
+      continue;
+    p=GetCacheViewVirtualPixels(stroke_view,0,y,stroke_image->columns,1,
+      exception);
+    r=GetCacheViewVirtualPixels(tone_view,0,y,tone_image->columns,1,exception);
+    q=GetCacheViewAuthenticPixels(charcoal_view,0,y,charcoal_image->columns,1,
+      exception);
+    if ((p == (const Quantum *) NULL) || (r == (const Quantum *) NULL) ||
+        (q == (Quantum *) NULL))
+      {
+        status=MagickFalse;
+        continue;
+      }
+    for (x=0; x < (ssize_t) charcoal_image->columns; x++)
+    {
+      double
+        pressure,
+        shade,
+        stroke;
+
+      /*
+        Lay the stroke over the shading, then let the paper show through where
+        coverage is partial.
+      */
+      stroke=MagickMin(gain*(double) GetPixelGray(stroke_image,p),1.0);
+      shade=1.0-QuantumScale*(double) GetPixelGray(tone_image,r);
+      shade=CharcoalToneStrength*shade*shade;
+      pressure=1.0-(1.0-stroke)*(1.0-shade);
+      pressure+=CharcoalToothStrength*pressure*(1.0-pressure)*
+        (0.5-CharcoalTooth(x,y));
+      SetPixelGray(charcoal_image,ClampPixel((double) QuantumRange*(1.0-
+        pressure)),q);
+      p+=(ptrdiff_t) GetPixelChannels(stroke_image);
+      r+=(ptrdiff_t) GetPixelChannels(tone_image);
+      q+=(ptrdiff_t) GetPixelChannels(charcoal_image);
+    }
+    if (SyncCacheViewAuthenticPixels(charcoal_view,exception) == MagickFalse)
+      status=MagickFalse;
+    if (image->progress_monitor != (MagickProgressMonitor) NULL)
+      {
+        MagickBooleanType
+          proceed;
+
+#if defined(MAGICKCORE_OPENMP_SUPPORT)
+        #pragma omp atomic
+#endif
+        progress++;
+        proceed=SetImageProgress(image,CharcoalImageTag,progress,image->rows);
+        if (proceed == MagickFalse)
+          status=MagickFalse;
+      }
+  }
+  charcoal_view=DestroyCacheView(charcoal_view);
+  tone_view=DestroyCacheView(tone_view);
+  stroke_view=DestroyCacheView(stroke_view);
+  tone_image=DestroyImage(tone_image);
+  stroke_image=DestroyImage(stroke_image);
+  /*
+    Restore the transparency.
+  */
+  if ((status != MagickFalse) && ((image->alpha_trait & BlendPixelTrait) != 0))
+    status=CompositeImage(charcoal_image,image,CopyAlphaCompositeOp,MagickTrue,
+      0,0,exception);
+  (void) SetPixelChannelMask(charcoal_image,image->channel_mask);
+  charcoal_image->type=UndefinedType;
   if (status == MagickFalse)
     charcoal_image=DestroyImage(charcoal_image);
   return(charcoal_image);
 }
-
+
 /*
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %                                                                             %
@@ -1706,18 +1900,65 @@ MagickExport MagickBooleanType PlasmaImage(Image *image,
 %    o exception: return any errors or warnings in this structure.
 %
 */
-MagickExport Image *PolaroidImage(const Image *image,const DrawInfo *draw_info,
-  const char *caption,const double angle,const PixelInterpolateMethod method,
+
+static Image *PolaroidShadowImage(const Image *image,const double scale,
   ExceptionInfo *exception)
+{
+#define PolaroidShadowAlpha  80.0
+#define PolaroidShadowOffset  3
+#define PolaroidShadowSigma  2.0
+
+  Image
+    *flop_image,
+    *scale_image,
+    *shadow_image;
+
+  size_t
+    columns,
+    rows;
+
+  /*
+    Return the mirrored shadow of a picture, blurred by scale*PolaroidShadowSigma pixels.  A
+    blurred shadow has no fine detail, so blur a reduced picture and enlarge the result.  This
+    keeps the cost of the blur small no matter how large the picture is.
+  */
+  scale_image=ScaleImage(image,CastDoubleToSizeT(ceil((double) image->columns/scale)),
+    CastDoubleToSizeT(ceil((double) image->rows/scale)),exception);
+  if (scale_image == (Image *) NULL)
+    return((Image *) NULL);
+  shadow_image=ShadowImage(scale_image,PolaroidShadowAlpha,PolaroidShadowSigma,
+    PolaroidShadowOffset,PolaroidShadowOffset,exception);
+  if (shadow_image == (Image *) NULL)
+    {
+      scale_image=DestroyImage(scale_image);
+      return((Image *) NULL);
+    }
+  columns=CastDoubleToSizeT((double) shadow_image->columns*image->columns/scale_image->columns+
+    0.5);
+  rows=CastDoubleToSizeT((double) shadow_image->rows*image->rows/scale_image->rows+0.5);
+  scale_image=DestroyImage(scale_image);
+  flop_image=FlopImage(shadow_image,exception);
+  shadow_image=DestroyImage(shadow_image);
+  if (flop_image == (Image *) NULL)
+    return((Image *) NULL);
+  shadow_image=ResizeImage(flop_image,columns,rows,TriangleFilter,exception);
+  flop_image=DestroyImage(flop_image);
+  return(shadow_image);
+}
+
+MagickExport Image *PolaroidImage(const Image *image,const DrawInfo *draw_info,const char *caption,
+  const double angle,const PixelInterpolateMethod method,ExceptionInfo *exception)
 {
   Image
     *bend_image,
     *caption_image,
-    *flop_image,
     *picture_image,
     *polaroid_image,
     *rotate_image,
     *trim_image;
+
+  OffsetInfo
+    offset;
 
   size_t
     height;
@@ -1734,8 +1975,7 @@ MagickExport Image *PolaroidImage(const Image *image,const DrawInfo *draw_info,
   assert(exception->signature == MagickCoreSignature);
   if (IsEventLogging() != MagickFalse)
     (void) LogMagickEvent(TraceEvent,GetMagickModule(),"%s",image->filename);
-  quantum=(ssize_t) MagickMax(MagickMax((double) image->columns,(double)
-    image->rows)/25.0,10.0);
+  quantum=(ssize_t) MagickMax(MagickMax((double) image->columns,(double) image->rows)/25.0,10.0);
   height=(size_t) ((ssize_t) image->rows+2*quantum);
   caption_image=(Image *) NULL;
   if (caption != (const char *) NULL)
@@ -1770,11 +2010,10 @@ MagickExport Image *PolaroidImage(const Image *image,const DrawInfo *draw_info,
 
           annotate_info=CloneDrawInfo((const ImageInfo *) NULL,draw_info);
           (void) CloneString(&annotate_info->text,text);
-          count=FormatMagickCaption(caption_image,annotate_info,MagickTrue,
-            &metrics,&text,exception);
-          status=SetImageExtent(caption_image,image->columns,
-            CastDoubleToSizeT((count+1)*(metrics.ascent-metrics.descent)+0.5),
+          count=FormatMagickCaption(caption_image,annotate_info,MagickTrue,&metrics,&text,
             exception);
+          status=SetImageExtent(caption_image,image->columns,
+            CastDoubleToSizeT((count+1)*(metrics.ascent-metrics.descent)+0.5),exception);
           if (status == MagickFalse)
             caption_image=DestroyImage(caption_image);
           else
@@ -1782,8 +2021,7 @@ MagickExport Image *PolaroidImage(const Image *image,const DrawInfo *draw_info,
               caption_image->background_color=image->border_color;
               (void) SetImageBackgroundColor(caption_image,exception);
               (void) CloneString(&annotate_info->text,text);
-              (void) FormatLocaleString(geometry,MagickPathExtent,"+0+%.17g",
-                metrics.ascent);
+              (void) FormatLocaleString(geometry,MagickPathExtent,"+0+%.17g",metrics.ascent);
               if (annotate_info->gravity == UndefinedGravity)
                 (void) CloneString(&annotate_info->geometry,geometry);
               (void) AnnotateImage(caption_image,annotate_info,exception);
@@ -1793,8 +2031,8 @@ MagickExport Image *PolaroidImage(const Image *image,const DrawInfo *draw_info,
           text=DestroyString(text);
         }
     }
-  picture_image=CloneImage(image,(size_t) ((ssize_t) image->columns+2*quantum),
-    height,MagickTrue,exception);
+  picture_image=CloneImage(image,(size_t) ((ssize_t) image->columns+2*quantum),height,MagickTrue,
+    exception);
   if (picture_image == (Image *) NULL)
     {
       if (caption_image != (Image *) NULL)
@@ -1803,24 +2041,22 @@ MagickExport Image *PolaroidImage(const Image *image,const DrawInfo *draw_info,
     }
   picture_image->background_color=image->border_color;
   (void) SetImageBackgroundColor(picture_image,exception);
-  (void) CompositeImage(picture_image,image,OverCompositeOp,MagickTrue,quantum,
-    quantum,exception);
+  (void) CompositeImage(picture_image,image,OverCompositeOp,MagickTrue,quantum,quantum,exception);
   if (caption_image != (Image *) NULL)
     {
       (void) CompositeImage(picture_image,caption_image,OverCompositeOp,
         MagickTrue,quantum,((ssize_t) image->rows+3*quantum/2),exception);
       caption_image=DestroyImage(caption_image);
     }
-  (void) QueryColorCompliance("none",AllCompliance,
-    &picture_image->background_color,exception);
+  (void) QueryColorCompliance("none",AllCompliance,&picture_image->background_color,exception);
   (void) SetImageAlphaChannel(picture_image,OpaqueAlphaChannel,exception);
   rotate_image=RotateImage(picture_image,90.0,exception);
   picture_image=DestroyImage(picture_image);
   if (rotate_image == (Image *) NULL)
     return((Image *) NULL);
   picture_image=rotate_image;
-  bend_image=WaveImage(picture_image,0.01*picture_image->rows,2.0*
-    picture_image->columns,method,exception);
+  bend_image=WaveImage(picture_image,0.01*picture_image->rows,2.0*picture_image->columns,method,
+    exception);
   picture_image=DestroyImage(picture_image);
   if (bend_image == (Image *) NULL)
     return((Image *) NULL);
@@ -1830,27 +2066,28 @@ MagickExport Image *PolaroidImage(const Image *image,const DrawInfo *draw_info,
   if (rotate_image == (Image *) NULL)
     return((Image *) NULL);
   picture_image=rotate_image;
-  picture_image->background_color=image->background_color;
-  polaroid_image=ShadowImage(picture_image,80.0,2.0,quantum/3,quantum/3,
+  /*
+    Cast a shadow whose softness and offset are both proportional to the frame.
+  */
+  ConformPixelInfo(picture_image,&image->background_color,&picture_image->background_color,
     exception);
+  polaroid_image=PolaroidShadowImage(picture_image,(double) quantum/10.0,exception);
   if (polaroid_image == (Image *) NULL)
     {
       picture_image=DestroyImage(picture_image);
-      return(picture_image);
+      return((Image *) NULL);
     }
-  flop_image=FlopImage(polaroid_image,exception);
-  polaroid_image=DestroyImage(polaroid_image);
-  if (flop_image == (Image *) NULL)
-    {
-      picture_image=DestroyImage(picture_image);
-      return(picture_image);
-    }
-  polaroid_image=flop_image;
-  (void) CompositeImage(polaroid_image,picture_image,OverCompositeOp,
-    MagickTrue,(ssize_t) (-0.01*picture_image->columns/2.0),0L,exception);
+  /*
+    The shadow is padded on all sides to make room for the blur.  Position the
+    picture so the shadow falls quantum/3 pixels below and to the right of it.
+  */
+  offset.x=((ssize_t) polaroid_image->columns-(ssize_t) picture_image->columns)/2-quantum/3-
+    (ssize_t) (0.01*picture_image->columns/2.0);
+  offset.y=((ssize_t) polaroid_image->rows-(ssize_t) picture_image->rows)/2-quantum/3;
+  (void) CompositeImage(polaroid_image,picture_image,OverCompositeOp,MagickTrue,offset.x,offset.y,
+    exception);
   picture_image=DestroyImage(picture_image);
-  (void) QueryColorCompliance("none",AllCompliance,
-    &polaroid_image->background_color,exception);
+  (void) QueryColorCompliance("none",AllCompliance,&polaroid_image->background_color,exception);
   rotate_image=RotateImage(polaroid_image,angle,exception);
   polaroid_image=DestroyImage(polaroid_image);
   if (rotate_image == (Image *) NULL)
@@ -2178,11 +2415,14 @@ MagickExport Image *ShadowImage(const Image *image,const double alpha,
 %                                                                             %
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %
-%  SketchImage() simulates a pencil sketch.  We convolve the image with a
-%  Gaussian operator of the given radius and standard deviation (sigma).  For
-%  reasonable results, radius should be larger than sigma.  Use a radius of 0
-%  and SketchImage() selects a suitable radius for you.  Angle gives the angle
-%  of the sketch.
+%  SketchImage() simulates a pencil sketch.  The shading is a texture of pencil
+%  strokes:  random noise, motion blurred with a Gaussian operator of the given
+%  radius and standard deviation (sigma) along the given angle.  The strokes
+%  deposit pigment in proportion to the darkness of the image:  white remains
+%  blank paper, and darker areas get denser strokes.  Outlines are drawn where
+%  the image is darker than its immediate surroundings.  For reasonable results,
+%  radius should be larger than sigma.  Use a radius of 0 and SketchImage()
+%  selects a suitable radius for you.
 %
 %  The format of the SketchImage method is:
 %
@@ -2196,25 +2436,32 @@ MagickExport Image *ShadowImage(const Image *image,const double alpha,
 %    o radius: the radius of the Gaussian, in pixels, not counting the
 %      center pixel.
 %
-%    o sigma: the standard deviation of the Gaussian, in pixels.
+%    o sigma: the standard deviation of the Gaussian, in pixels.  It sets the
+%      length of the strokes and scales the width of the outlines.
 %
 %    o angle: apply the effect along this angle.
 %
 %    o exception: return any errors or warnings in this structure.
 %
 */
-MagickExport Image *SketchImage(const Image *image,const double radius,
-  const double sigma,const double angle,ExceptionInfo *exception)
+
+static Image *SketchTextureImage(const Image *image,const double radius,const double sigma,
+  const double angle,ExceptionInfo *exception)
 {
   CacheView
-    *random_view;
+    *blur_view,
+    *random_view,
+    *texture_view;
+
+  double
+    mean,
+    scale,
+    standard_deviation;
 
   Image
-    *blend_image,
     *blur_image,
-    *dodge_image,
     *random_image,
-    *sketch_image;
+    *texture_image;
 
   MagickBooleanType
     status;
@@ -2231,27 +2478,28 @@ MagickExport Image *SketchImage(const Image *image,const double radius,
 #endif
 
   /*
-    Sketch image.
+    Pencil strokes: motion blurred noise, rendered at twice the image size.
+    One channel suffices since the strokes are common to all the channels.
   */
-  assert(image != (Image *) NULL);
-  assert(image->signature == MagickCoreSignature);
-  assert(exception != (ExceptionInfo *) NULL);
-  assert(exception->signature == MagickCoreSignature);
-  if (IsEventLogging() != MagickFalse)
-    (void) LogMagickEvent(TraceEvent,GetMagickModule(),"%s",image->filename);
-  random_image=CloneImage(image,image->columns << 1,image->rows << 1,
-    MagickTrue,exception);
+  random_image=AcquireImage((const ImageInfo *) NULL,exception);
   if (random_image == (Image *) NULL)
     return((Image *) NULL);
-  status=MagickTrue;
+  random_image->alpha_trait=UndefinedPixelTrait;
+  status=SetImageExtent(random_image,image->columns << 1,image->rows << 1,exception);
+  if (status != MagickFalse)
+    status=SetImageColorspace(random_image,GRAYColorspace,exception);
+  if (status == MagickFalse)
+    {
+      random_image=DestroyImage(random_image);
+      return((Image *) NULL);
+    }
   random_info=AcquireRandomInfoTLS();
   random_view=AcquireAuthenticCacheView(random_image,exception);
 #if defined(MAGICKCORE_OPENMP_SUPPORT)
   key=GetRandomSecretKey(random_info[0]);
   #pragma omp parallel for schedule(static) shared(status) \
     magick_number_threads_capped(random_image,random_image, \
-      random_image->rows,key == ~0UL ? 0 : 2, \
-      GetRandomInfoTLSCount(random_info))
+      random_image->rows,key == ~0UL ? 0 : 2, GetRandomInfoTLSCount(random_info))
 #endif
   for (y=0; y < (ssize_t) random_image->rows; y++)
   {
@@ -2275,21 +2523,8 @@ MagickExport Image *SketchImage(const Image *image,const double radius,
       }
     for (x=0; x < (ssize_t) random_image->columns; x++)
     {
-      double
-        value;
-
-      ssize_t
-        i;
-
-      value=GetPseudoRandomValue(random_info[id]);
-      for (i=0; i < (ssize_t) GetPixelChannels(random_image); i++)
-      {
-        PixelChannel channel = GetPixelChannelChannel(image,i);
-        PixelTrait traits = GetPixelChannelTraits(image,channel);
-        if (traits == UndefinedPixelTrait)
-          continue;
-        q[i]=ClampToQuantum((double) QuantumRange*value);
-      }
+      SetPixelGray(random_image,ClampToQuantum((double) QuantumRange*
+        GetPseudoRandomValue(random_info[id])),q);
       q+=(ptrdiff_t) GetPixelChannels(random_image);
     }
     if (SyncCacheViewAuthenticPixels(random_view,exception) == MagickFalse)
@@ -2300,49 +2535,272 @@ MagickExport Image *SketchImage(const Image *image,const double radius,
   if (status == MagickFalse)
     {
       random_image=DestroyImage(random_image);
-      return(random_image);
+      return((Image *) NULL);
     }
   blur_image=MotionBlurImage(random_image,radius,sigma,angle,exception);
   random_image=DestroyImage(random_image);
   if (blur_image == (Image *) NULL)
     return((Image *) NULL);
-  dodge_image=EdgeImage(blur_image,radius,exception);
+  texture_image=ResizeImage(blur_image,image->columns,image->rows,BoxFilter,
+    exception);
   blur_image=DestroyImage(blur_image);
-  if (dodge_image == (Image *) NULL)
+  if (texture_image == (Image *) NULL)
     return((Image *) NULL);
-  status=ClampImage(dodge_image,exception);
-  if (status != MagickFalse)
-    status=NormalizeImage(dodge_image,exception);
-  if (status != MagickFalse)
-    status=NegateImage(dodge_image,MagickFalse,exception);
-  if (status != MagickFalse)
-    status=TransformImage(&dodge_image,(char *) NULL,"50%",exception);
+  /*
+    Remove the low frequencies to separate clumps of noise into fine strokes.
+    The difference is centered and scaled to fit the quantum range.
+  */
+  blur_image=BlurImage(texture_image,0.0,1.0,exception);
+  if (blur_image == (Image *) NULL)
+    {
+      texture_image=DestroyImage(texture_image);
+      return((Image *) NULL);
+    }
+  status=GetImageMean(texture_image,&mean,&standard_deviation,exception);
+  scale=0.0;
+  if (standard_deviation >= MagickEpsilon)
+    scale=(double) QuantumRange/(8.0*standard_deviation);
+  blur_view=AcquireVirtualCacheView(blur_image,exception);
+  texture_view=AcquireAuthenticCacheView(texture_image,exception);
+#if defined(MAGICKCORE_OPENMP_SUPPORT)
+  #pragma omp parallel for schedule(static) shared(status) \
+    magick_number_threads(blur_image,texture_image,texture_image->rows,1)
+#endif
+  for (y=0; y < (ssize_t) texture_image->rows; y++)
+  {
+    const Quantum
+      *magick_restrict p;
+
+    Quantum
+      *magick_restrict q;
+
+    ssize_t
+      x;
+
+    if (status == MagickFalse)
+      continue;
+    p=GetCacheViewVirtualPixels(blur_view,0,y,blur_image->columns,1,exception);
+    q=GetCacheViewAuthenticPixels(texture_view,0,y,texture_image->columns,1,
+      exception);
+    if ((p == (const Quantum *) NULL) || (q == (Quantum *) NULL))
+      {
+        status=MagickFalse;
+        continue;
+      }
+    for (x=0; x < (ssize_t) texture_image->columns; x++)
+    {
+      SetPixelGray(texture_image,ClampToQuantum((double) QuantumRange/2.0+scale*
+        ((double) GetPixelGray(texture_image,q)-(double) GetPixelGray(blur_image,p))),q);
+      p+=(ptrdiff_t) GetPixelChannels(blur_image);
+      q+=(ptrdiff_t) GetPixelChannels(texture_image);
+    }
+    if (SyncCacheViewAuthenticPixels(texture_view,exception) == MagickFalse)
+      status=MagickFalse;
+  }
+  texture_view=DestroyCacheView(texture_view);
+  blur_view=DestroyCacheView(blur_view);
+  blur_image=DestroyImage(blur_image);
+  if (status == MagickFalse)
+    texture_image=DestroyImage(texture_image);
+  return(texture_image);
+}
+
+MagickExport Image *SketchImage(const Image *image,const double radius,const double sigma,
+  const double angle,ExceptionInfo *exception)
+{
+#define SketchImageTag  "Sketch/Image"
+#define SketchContrast  0.5  /* variation in pigment between the strokes */
+#define SketchDensity  0.5  /* average amount of pigment */
+#define SketchOutline  2.5  /* outline strength */
+#define SketchReflectance  0.03  /* light reflected by solid pigment */
+#define SketchSoftness  0.05  /* suppress outlines of noise in the shadows */
+
+  CacheView
+    *blur_view,
+    *gray_view,
+    *sketch_view,
+    *texture_view;
+
+  double
+    mean,
+    scale,
+    standard_deviation;
+
+  Image
+    *blur_image,
+    *gray_image,
+    *sketch_image,
+    *texture_image;
+
+  MagickBooleanType
+    status,
+    subtractive;
+
+  MagickOffsetType
+    progress;
+
+  ssize_t
+    y;
+
+  /*
+    Sketch image.
+  */
+  assert(image != (Image *) NULL);
+  assert(image->signature == MagickCoreSignature);
+  assert(exception != (ExceptionInfo *) NULL);
+  assert(exception->signature == MagickCoreSignature);
+  if (IsEventLogging() != MagickFalse)
+    (void) LogMagickEvent(TraceEvent,GetMagickModule(),"%s",image->filename);
+  texture_image=SketchTextureImage(image,radius,sigma,angle,exception);
+  if (texture_image == (Image *) NULL)
+    return((Image *) NULL);
+  status=GetImageMean(texture_image,&mean,&standard_deviation,exception);
   if (status == MagickFalse)
     {
-      dodge_image=DestroyImage(dodge_image);
+      texture_image=DestroyImage(texture_image);
+      return((Image *) NULL);
+    }
+  scale=0.0;
+  if (standard_deviation >= MagickEpsilon)
+    scale=SketchContrast/standard_deviation;
+  /*
+    Outlines: compare the image intensity to that of its surroundings.
+  */
+  gray_image=CloneImage(image,0,0,MagickTrue,exception);
+  if (gray_image == (Image *) NULL)
+    {
+      texture_image=DestroyImage(texture_image);
+      return((Image *) NULL);
+    }
+  (void) SetImageChannelMask(gray_image,DefaultChannels);
+  status=TransformImageColorspace(gray_image,GRAYColorspace,exception);
+  if (status == MagickFalse)
+    {
+      gray_image=DestroyImage(gray_image);
+      texture_image=DestroyImage(texture_image);
+      return((Image *) NULL);
+    }
+  blur_image=BlurImage(gray_image,0.0,MagickMax(0.1*sigma,1.0),exception);
+  if (blur_image == (Image *) NULL)
+    {
+      gray_image=DestroyImage(gray_image);
+      texture_image=DestroyImage(texture_image);
       return((Image *) NULL);
     }
   sketch_image=CloneImage(image,0,0,MagickTrue,exception);
   if (sketch_image == (Image *) NULL)
     {
-      dodge_image=DestroyImage(dodge_image);
+      blur_image=DestroyImage(blur_image);
+      gray_image=DestroyImage(gray_image);
+      texture_image=DestroyImage(texture_image);
       return((Image *) NULL);
     }
-  (void) CompositeImage(sketch_image,dodge_image,ColorDodgeCompositeOp,
-    MagickTrue,0,0,exception);
-  dodge_image=DestroyImage(dodge_image);
-  blend_image=CloneImage(image,0,0,MagickTrue,exception);
-  if (blend_image == (Image *) NULL)
+  status=SetImageStorageClass(sketch_image,DirectClass,exception);
+  if ((status != MagickFalse) && (image->colorspace != sRGBColorspace) &&
+      (image->colorspace != GRAYColorspace) && (image->colorspace != CMYKColorspace))
+    status=TransformImageColorspace(sketch_image,sRGBColorspace,exception);
+  subtractive=sketch_image->colorspace == CMYKColorspace ? MagickTrue : MagickFalse;
+  progress=0;
+  blur_view=AcquireVirtualCacheView(blur_image,exception);
+  gray_view=AcquireVirtualCacheView(gray_image,exception);
+  texture_view=AcquireVirtualCacheView(texture_image,exception);
+  sketch_view=AcquireAuthenticCacheView(sketch_image,exception);
+#if defined(MAGICKCORE_OPENMP_SUPPORT)
+  #pragma omp parallel for schedule(static) shared(progress,status) \
+    magick_number_threads(image,sketch_image,sketch_image->rows,1)
+#endif
+  for (y=0; y < (ssize_t) sketch_image->rows; y++)
+  {
+    const Quantum
+      *magick_restrict p,
+      *magick_restrict r,
+      *magick_restrict s;
+
+    Quantum
+      *magick_restrict q;
+
+    ssize_t
+      x;
+
+    if (status == MagickFalse)
+      continue;
+    p=GetCacheViewVirtualPixels(gray_view,0,y,gray_image->columns,1,exception);
+    r=GetCacheViewVirtualPixels(blur_view,0,y,blur_image->columns,1,exception);
+    s=GetCacheViewVirtualPixels(texture_view,0,y,texture_image->columns,1,exception);
+    q=GetCacheViewAuthenticPixels(sketch_view,0,y,sketch_image->columns,1,exception);
+    if ((p == (const Quantum *) NULL) || (r == (const Quantum *) NULL) ||
+        (s == (const Quantum *) NULL) || (q == (Quantum *) NULL))
+      {
+        status=MagickFalse;
+        continue;
+      }
+    for (x=0; x < (ssize_t) sketch_image->columns; x++)
     {
-      sketch_image=DestroyImage(sketch_image);
-      return((Image *) NULL);
+      double
+        density,
+        outline;
+
+      ssize_t
+        i;
+
+      outline=(MagickMax(QuantumScale*(double) GetPixelGray(gray_image,p),0.0)+SketchSoftness)/
+        (MagickMax(QuantumScale*(double) GetPixelGray(blur_image,r),0.0)+SketchSoftness);
+      outline=outline < 1.0 ? pow(outline,SketchOutline) : 1.0;
+      density=MagickMax(SketchDensity+scale*((double) GetPixelGray(texture_image,s)-mean),0.0);
+      for (i=0; i < (ssize_t) GetPixelChannels(sketch_image); i++)
+      {
+        double
+          pixel;
+
+        PixelChannel channel = GetPixelChannelChannel(sketch_image,i);
+        PixelTrait traits = GetPixelChannelTraits(sketch_image,channel);
+        if (((traits & UpdatePixelTrait) == 0) || (channel == AlphaPixelChannel))
+          continue;
+        /*
+          The light reflected by the paper decreases exponentially with the
+          density of the pigment (Beer-Lambert).
+        */
+        pixel=RoundToUnity(QuantumScale*(double) q[i]);
+        if (subtractive != MagickFalse)
+          pixel=1.0-pixel;
+        pixel=SketchReflectance+(1.0-SketchReflectance)*pixel;
+        pixel=outline*pow(pixel,density);
+        if (subtractive != MagickFalse)
+          pixel=1.0-pixel;
+        q[i]=ClampToQuantum((double) QuantumRange*pixel);
+      }
+      p+=(ptrdiff_t) GetPixelChannels(gray_image);
+      r+=(ptrdiff_t) GetPixelChannels(blur_image);
+      s+=(ptrdiff_t) GetPixelChannels(texture_image);
+      q+=(ptrdiff_t) GetPixelChannels(sketch_image);
     }
-  if (blend_image->alpha_trait != BlendPixelTrait)
-    (void) SetImageAlpha(blend_image,TransparentAlpha,exception);
-  (void) SetImageArtifact(blend_image,"compose:args","20x80");
-  (void) CompositeImage(sketch_image,blend_image,BlendCompositeOp,MagickTrue,
-    0,0,exception);
-  blend_image=DestroyImage(blend_image);
+    if (SyncCacheViewAuthenticPixels(sketch_view,exception) == MagickFalse)
+      status=MagickFalse;
+    if (image->progress_monitor != (MagickProgressMonitor) NULL)
+      {
+        MagickBooleanType
+          proceed;
+
+#if defined(MAGICKCORE_OPENMP_SUPPORT)
+        #pragma omp atomic
+#endif
+        progress++;
+        proceed=SetImageProgress(image,SketchImageTag,progress,image->rows);
+        if (proceed == MagickFalse)
+          status=MagickFalse;
+      }
+  }
+  sketch_view=DestroyCacheView(sketch_view);
+  texture_view=DestroyCacheView(texture_view);
+  gray_view=DestroyCacheView(gray_view);
+  blur_view=DestroyCacheView(blur_view);
+  texture_image=DestroyImage(texture_image);
+  gray_image=DestroyImage(gray_image);
+  blur_image=DestroyImage(blur_image);
+  if ((status != MagickFalse) && (sketch_image->colorspace != image->colorspace))
+    status=TransformImageColorspace(sketch_image,image->colorspace,exception);
+  if (status == MagickFalse)
+    sketch_image=DestroyImage(sketch_image);
   return(sketch_image);
 }
 
@@ -2376,8 +2834,8 @@ MagickExport Image *SketchImage(const Image *image,const double radius,
 %    o exception: return any errors or warnings in this structure.
 %
 */
-MagickExport MagickBooleanType SolarizeImage(Image *image,
-  const double threshold,ExceptionInfo *exception)
+MagickExport MagickBooleanType SolarizeImage(Image *image,const double threshold,
+  ExceptionInfo *exception)
 {
 #define SolarizeImageTag  "Solarize/Image"
 
