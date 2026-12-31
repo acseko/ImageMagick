@@ -1,8 +1,8 @@
 name: Sync Fork
 
 on:
-  schedule:
-    - cron: '0 6 * * *' # Runs daily at 06:00 UTC
+#  schedule:
+#    - cron: '0 6 * * *' # Runs daily at 06:00 UTC
   workflow_dispatch: # Lets you trigger it manually anytime
 
 permissions:
