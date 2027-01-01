@@ -2698,7 +2698,8 @@ static MagickBooleanType IsDCM(const unsigned char *magick,const size_t length)
 typedef struct _DCMInfo
 {
   MagickBooleanType
-    polarity;
+    polarity,
+    subsampled;
 
   Quantum
     *scale;
@@ -2770,7 +2771,7 @@ static unsigned short ReadDCMShort(DCMStreamInfo *stream_info,Image *image)
     low;
 
   if (stream_info->pixels == (unsigned char *) NULL)
-    return(ReadBlobLSBShort(image));
+    return(ReadBlobShort(image));
   /*
     Operands of '|' are unsequenced in C: read the bytes in explicit order.
   */
@@ -2918,7 +2919,8 @@ static MagickBooleanType ReadDCMPixels(Image *image,DCMInfo *info,
 {
   int
     byte,
-    index;
+    index,
+    samples[4];
 
   MagickBooleanType
     status;
@@ -2931,6 +2933,9 @@ static MagickBooleanType ReadDCMPixels(Image *image,DCMInfo *info,
     x;
 
   Quantum
+    blue,
+    green,
+    red,
     *q;
 
   ssize_t
@@ -2943,6 +2948,7 @@ static MagickBooleanType ReadDCMPixels(Image *image,DCMInfo *info,
   i=0;
   status=MagickTrue;
   (void) memset(&pixel,0,sizeof(pixel));
+  (void) memset(samples,0,sizeof(samples));
   for (y=0; y < (ssize_t) image->rows; y++)
   {
     q=QueueAuthenticPixels(image,0,y,image->columns,1,exception);
@@ -2953,22 +2959,14 @@ static MagickBooleanType ReadDCMPixels(Image *image,DCMInfo *info,
       if (info->samples_per_pixel == 1)
         {
           int
+            offset,
             pixel_value;
 
           if (info->bytes_per_pixel == 1)
-            pixel_value=info->polarity != MagickFalse ?
-              ((int) info->max_value-ReadDCMByte(stream_info,image)) :
-              ReadDCMByte(stream_info,image);
+            pixel_value=ReadDCMByte(stream_info,image);
           else
             if ((info->bits_allocated != 12) || (info->significant_bits != 12))
-              {
-                if (info->signed_data != 0)
-                  pixel_value=ReadDCMSignedShort(stream_info,image);
-                else
-                  pixel_value=(int) ReadDCMShort(stream_info,image);
-                if (info->polarity != MagickFalse)
-                  pixel_value=(int)info->max_value-pixel_value;
-              }
+              pixel_value=(int) ReadDCMShort(stream_info,image);
             else
               {
                 if ((i & 0x01) != 0)
@@ -2986,9 +2984,18 @@ static MagickBooleanType ReadDCMPixels(Image *image,DCMInfo *info,
                   }
                 i++;
               }
+          pixel_value&=(int) info->mask;
+          offset=0;
           if (info->signed_data == 1)
-            pixel_value-=32767;
-          index=pixel_value;
+            {
+              /*
+                Two's complement in the stored bits.
+              */
+              offset=(int) ((info->max_value+1)/2);
+              if (pixel_value >= offset)
+                pixel_value-=2*offset;
+            }
+          index=pixel_value+offset;
           if (info->rescale != MagickFalse)
             {
               double
@@ -2996,8 +3003,9 @@ static MagickBooleanType ReadDCMPixels(Image *image,DCMInfo *info,
 
               scaled_value=pixel_value*info->rescale_slope+
                 info->rescale_intercept;
-              index=CastDoubleToInt(scaled_value);
-              if (info->window_width != 0)
+              if (info->window_width == 0)
+                scaled_value+=offset;
+              else
                 {
                   double
                     window_max,
@@ -3008,37 +3016,56 @@ static MagickBooleanType ReadDCMPixels(Image *image,DCMInfo *info,
                   window_max=floor(info->window_center+
                     (info->window_width-1.0)/2.0+0.5);
                   if (scaled_value <= window_min)
-                    index=0;
+                    scaled_value=0.0;
                   else
                     if (scaled_value > window_max)
-                      index=CastDoubleToInt((double) info->max_value);
+                      scaled_value=(double) info->max_value;
                     else
-                      index=CastDoubleToInt((double) info->max_value*(((
-                        scaled_value-info->window_center-0.5)*
-                        MagickSafeReciprocal(info->window_width-1.0))+0.5));
+                      scaled_value=(double) info->max_value*(((scaled_value-
+                        info->window_center+0.5)*MagickSafeReciprocal(
+                        info->window_width-1.0))+0.5);
                 }
+              index=CastDoubleToInt(MagickMin(MagickMax(scaled_value,0.0),
+                (double) info->max_value));
             }
-          index&=(ssize_t) info->mask;
+          if (info->polarity != MagickFalse)
+            index=(int) info->max_value-index;
           index=(int) ConstrainColormapIndex(image,(ssize_t) index,exception);
           SetPixelIndex(image,(Quantum) index,q);
-          pixel.red=(unsigned int) image->colormap[index].red;
-          pixel.green=(unsigned int) image->colormap[index].green;
-          pixel.blue=(unsigned int) image->colormap[index].blue;
+          red=(Quantum) image->colormap[index].red;
+          green=(Quantum) image->colormap[index].green;
+          blue=(Quantum) image->colormap[index].blue;
         }
       else
         {
-          if (info->bytes_per_pixel == 1)
+          if (info->subsampled != MagickFalse)
             {
-              pixel.red=(unsigned int) ReadDCMByte(stream_info,image);
-              pixel.green=(unsigned int) ReadDCMByte(stream_info,image);
-              pixel.blue=(unsigned int) ReadDCMByte(stream_info,image);
+              ssize_t
+                sample;
+
+              /*
+                Two luma samples share the chroma samples: Y1, Y2, Cb, Cr.
+              */
+              if ((x & 0x01) == 0)
+                for (sample=0; sample < 4; sample++)
+                  samples[sample]=ReadDCMByte(stream_info,image);
+              pixel.red=(unsigned int) samples[x & 0x01];
+              pixel.green=(unsigned int) samples[2];
+              pixel.blue=(unsigned int) samples[3];
             }
           else
-            {
-              pixel.red=ReadDCMShort(stream_info,image);
-              pixel.green=ReadDCMShort(stream_info,image);
-              pixel.blue=ReadDCMShort(stream_info,image);
-            }
+            if (info->bytes_per_pixel == 1)
+              {
+                pixel.red=(unsigned int) ReadDCMByte(stream_info,image);
+                pixel.green=(unsigned int) ReadDCMByte(stream_info,image);
+                pixel.blue=(unsigned int) ReadDCMByte(stream_info,image);
+              }
+            else
+              {
+                pixel.red=ReadDCMShort(stream_info,image);
+                pixel.green=ReadDCMShort(stream_info,image);
+                pixel.blue=ReadDCMShort(stream_info,image);
+              }
           if (info->samples_per_pixel > 3)
             {
               size_t
@@ -3056,19 +3083,22 @@ static MagickBooleanType ReadDCMPixels(Image *image,DCMInfo *info,
           pixel.red&=info->mask;
           pixel.green&=info->mask;
           pixel.blue&=info->mask;
+          red=(Quantum) pixel.red;
+          green=(Quantum) pixel.green;
+          blue=(Quantum) pixel.blue;
           if (info->scale != (Quantum *) NULL)
             {
               if ((MagickSizeType) pixel.red <= GetQuantumRange(info->depth))
-                pixel.red=(unsigned int) info->scale[pixel.red];
+                red=info->scale[pixel.red];
               if ((MagickSizeType) pixel.green <= GetQuantumRange(info->depth))
-                pixel.green=(unsigned int) info->scale[pixel.green];
+                green=info->scale[pixel.green];
               if ((MagickSizeType) pixel.blue <= GetQuantumRange(info->depth))
-                pixel.blue=(unsigned int) info->scale[pixel.blue];
+                blue=info->scale[pixel.blue];
             }
         }
-      SetPixelRed(image,(Quantum) pixel.red,q);
-      SetPixelGreen(image,(Quantum) pixel.green,q);
-      SetPixelBlue(image,(Quantum) pixel.blue,q);
+      SetPixelRed(image,red,q);
+      SetPixelGreen(image,green,q);
+      SetPixelBlue(image,blue,q);
       q+=(ptrdiff_t) GetPixelChannels(image);
     }
     if (SyncAuthenticPixels(image,exception) == MagickFalse)
@@ -3082,6 +3112,50 @@ static MagickBooleanType ReadDCMPixels(Image *image,DCMInfo *info,
       }
   }
   return(status);
+}
+
+static MagickBooleanType ConvertDCMYBRPixels(Image *image,
+  ExceptionInfo *exception)
+{
+  const double
+    offset = (double) ScaleCharToQuantum(128);
+
+  ssize_t
+    y;
+
+  /*
+    Convert YBR_FULL pixels to RGB, a chroma sample of 128 has no color.
+  */
+  for (y=0; y < (ssize_t) image->rows; y++)
+  {
+    Quantum
+      *q;
+
+    ssize_t
+      x;
+
+    q=GetAuthenticPixels(image,0,y,image->columns,1,exception);
+    if (q == (Quantum *) NULL)
+      return(MagickFalse);
+    for (x=0; x < (ssize_t) image->columns; x++)
+    {
+      double
+        Cb,
+        Cr,
+        Y;
+
+      Y=(double) GetPixelRed(image,q);
+      Cb=(double) GetPixelGreen(image,q)-offset;
+      Cr=(double) GetPixelBlue(image,q)-offset;
+      SetPixelRed(image,ClampPixel(Y+1.402*Cr),q);
+      SetPixelGreen(image,ClampPixel(Y-0.344136*Cb-0.714136*Cr),q);
+      SetPixelBlue(image,ClampPixel(Y+1.772*Cb),q);
+      q+=(ptrdiff_t) GetPixelChannels(image);
+    }
+    if (SyncAuthenticPixels(image,exception) == MagickFalse)
+      return(MagickFalse);
+  }
+  return(MagickTrue);
 }
 
 static void *RelinquishDCMInfo(void *memory)
@@ -3327,7 +3401,9 @@ static Image *ReadDCMImage(const ImageInfo *image_info,ExceptionInfo *exception)
   explicit_vr[2]='\0';
   explicit_file=MagickFalse;
   colors=0;
+  length=0;
   number_scenes=1;
+  quantum=0;
   use_explicit=MagickFalse;
   explicit_retry=MagickFalse;
   blob_size=GetBlobSize(image);
@@ -4039,6 +4115,11 @@ static Image *ReadDCMImage(const ImageInfo *image_info,ExceptionInfo *exception)
       ThrowDCMException(CorruptImageError,"ImproperImageHeader")
     image->columns=info.width;
     image->rows=info.height;
+    info.subsampled=(LocaleNCompare(photometric,"YBR_FULL_422",12) == 0) &&
+      (info.samples_per_pixel == 3) && (info.bytes_per_pixel == 1) &&
+      (image->compression != RLECompression) &&
+      (((double) length*quantum) < (3.0*info.width*info.height*
+       number_scenes)) ? MagickTrue : MagickFalse;
     if (info.signed_data == 0xffff)
       info.signed_data=(size_t) (info.significant_bits == 16 ? 1 : 0);
     if ((image->compression == JPEGCompression) ||
@@ -4278,7 +4359,7 @@ static Image *ReadDCMImage(const ImageInfo *image_info,ExceptionInfo *exception)
       status=SetImageExtent(image,image->columns,image->rows,exception);
       if (status == MagickFalse)
         break;
-      image->colorspace=RGBColorspace;
+      image->colorspace=sRGBColorspace;
       (void) SetImageBackgroundColor(image,exception);
       if ((image->colormap == (PixelInfo *) NULL) &&
           (info.samples_per_pixel == 1))
@@ -4453,6 +4534,9 @@ static Image *ReadDCMImage(const ImageInfo *image_info,ExceptionInfo *exception)
             info.window_width=info.window_center;
           status=ReadDCMPixels(image,&info,stream_info,exception);
         }
+      if ((info.samples_per_pixel > 1) &&
+          (LocaleNCompare(photometric,"YBR_FULL",8) == 0))
+        (void) ConvertDCMYBRPixels(image,exception);
       if (IdentifyImageCoderGray(image,exception) != MagickFalse)
         (void) SetImageColorspace(image,GRAYColorspace,exception);
       if (EOFBlob(image) != MagickFalse)

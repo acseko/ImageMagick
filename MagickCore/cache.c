@@ -458,19 +458,21 @@ static MagickBooleanType ClipPixelCacheNexus(Image *image,NexusInfo *nexus_info,
       ssize_t
         i;
 
-      mask=(double) GetPixelWriteMask(image,p);
+      mask=MagickMin(QuantumScale*(double) GetPixelWriteMask(image,p),1.0);
       if (fabs(mask) >= MagickEpsilon)
         {
           double
-            mask_alpha,
-            dst_alpha;
-
-          Quantum
+            alpha,
+            dst_alpha,
             src_alpha;
 
-          src_alpha=GetPixelAlpha(image,p);
-          mask_alpha=QuantumScale*mask*(double) src_alpha;
-          dst_alpha=(double) GetPixelAlpha(image,q);
+          /*
+            Keep the pixel if the mask is one, otherwise blend it with the
+            update.
+          */
+          src_alpha=mask*(double) GetPixelAlpha(image,p);
+          dst_alpha=(1.0-mask)*(double) GetPixelAlpha(image,q);
+          alpha=src_alpha+dst_alpha;
           for (i=0; i < (ssize_t) image->number_channels; i++)
           {
             PixelTrait
@@ -482,9 +484,13 @@ static MagickBooleanType ClipPixelCacheNexus(Image *image,NexusInfo *nexus_info,
             traits=GetPixelChannelTraits(image,channel);
             if ((traits & UpdatePixelTrait) == 0)
               continue;
-            q[i]=ClampToQuantum(MagickOver_((double) p[i],mask_alpha,(double) q[i],dst_alpha));
+            if ((mask >= 1.0) || (alpha < MagickEpsilon))
+              q[i]=p[i];
+            else
+              q[i]=ClampToQuantum((src_alpha*(double) p[i]+dst_alpha*(double)
+                q[i])/alpha);
           }
-          SetPixelAlpha(image,src_alpha,q);
+          SetPixelAlpha(image,ClampToQuantum(alpha),q);
         }
       p+=(ptrdiff_t) GetPixelChannels(image);
       q+=(ptrdiff_t) GetPixelChannels(image);
@@ -1908,9 +1914,13 @@ static Cache GetImagePixelCache(Image *image,const MagickBooleanType clone,
           Image
             clone_image;
 
+          PixelChannelMap
+            channel_map[MaxPixelChannels];
+
           /*
             Clone pixel cache.
           */
+          (void) memcpy(channel_map,image->channel_map,sizeof(channel_map));
           clone_image=(*image);
           clone_image.semaphore=AcquireSemaphoreInfo();
           clone_image.reference_count=1;
@@ -1925,8 +1935,8 @@ static Cache GetImagePixelCache(Image *image,const MagickBooleanType clone,
                 A write or composite mask blends with the prior pixels, so
                 they must be valid even if the caller does not need them.
               */
-              if ((clone != MagickFalse) ||
-                  (((image->mask_trait & UpdatePixelTrait) != 0) && ((image->channels & (WriteMaskChannel | CompositeMaskChannel)) != 0)))
+              if ((clone != MagickFalse) || (((image->mask_trait & UpdatePixelTrait) != 0) &&
+                  ((image->channels & (WriteMaskChannel | CompositeMaskChannel)) != 0)))
                 status=ClonePixelCacheRepository(clone_info,cache_info,exception);
               if (status == MagickFalse)
                 clone_info=(CacheInfo *) DestroyPixelCache(clone_info);
@@ -1934,6 +1944,23 @@ static Cache GetImagePixelCache(Image *image,const MagickBooleanType clone,
                 {
                   destroy=MagickTrue;
                   image->cache=clone_info;
+                }
+            }
+          if (status == MagickFalse)
+            {
+              /*
+                The clone shares its channel map with the image, which keeps
+                its current pixels: restore the map and the properties that
+                describe them.  Otherwise channels are skipped, or expected but
+                never set, when the image is copied to a new pixel cache.
+              */
+              (void) memcpy(image->channel_map,channel_map,sizeof(channel_map));
+              if (cache_info->type != UndefinedCache)
+                {
+                  image->storage_class=cache_info->storage_class;
+                  image->colorspace=cache_info->colorspace;
+                  image->alpha_trait=cache_info->alpha_trait;
+                  image->channels=cache_info->channels;
                 }
             }
           RelinquishSemaphoreInfo(&clone_image.semaphore);
@@ -3716,19 +3743,6 @@ MagickPrivate const Quantum *GetVirtualPixelsNexus(const Cache cache,
 %
 */
 
-static inline Quantum ApplyPixelCompositeMask(const Quantum p,
-  const MagickRealType alpha,const Quantum q,const MagickRealType beta)
-{
-  double
-    gamma;
-
-  if (fabs((double) (alpha-(double) TransparentAlpha)) < MagickEpsilon)
-    return(q);
-  gamma=QuantumScale*alpha+QuantumScale*beta-QuantumScale*QuantumScale*alpha*beta;
-  gamma=MagickSafeReciprocal(gamma);
-  return(ClampToQuantum(gamma*MagickOver_((double) p,alpha,(double) q,beta)));
-}
-
 static MagickBooleanType MaskPixelCacheNexus(Image *image,NexusInfo *nexus_info,
   ExceptionInfo *exception)
 {
@@ -3768,20 +3782,42 @@ static MagickBooleanType MaskPixelCacheNexus(Image *image,NexusInfo *nexus_info,
     for (x=0; x < (ssize_t) nexus_info->region.width; x++)
     {
       double
-        alpha;
+        mask;
 
       ssize_t
         i;
 
-      alpha=(double) GetPixelCompositeMask(image,p);
-      for (i=0; i < (ssize_t) image->number_channels; i++)
-      {
-        PixelChannel channel = GetPixelChannelChannel(image,i);
-        PixelTrait traits = GetPixelChannelTraits(image,channel);
-        if ((traits & UpdatePixelTrait) == 0)
-          continue;
-        q[i]=ApplyPixelCompositeMask(q[i],alpha,p[i],GetPixelAlpha(image,p));
-      }
+      mask=MagickMin(QuantumScale*(double) GetPixelCompositeMask(image,p),1.0);
+      if ((1.0-mask) >= MagickEpsilon)
+        {
+          double
+            alpha,
+            dst_alpha,
+            src_alpha;
+
+          /*
+            Keep the pixel if the mask is zero, otherwise blend it with the
+            update.
+          */
+          src_alpha=mask*(double) GetPixelAlpha(image,q);
+          dst_alpha=(1.0-mask)*(double) GetPixelAlpha(image,p);
+          alpha=src_alpha+dst_alpha;
+          for (i=0; i < (ssize_t) image->number_channels; i++)
+          {
+            PixelChannel channel = GetPixelChannelChannel(image,i);
+            PixelTrait traits = GetPixelChannelTraits(image,channel);
+            if (channel == AlphaPixelChannel)
+              continue;
+            if ((traits & UpdatePixelTrait) == 0)
+              continue;
+            if ((mask < MagickEpsilon) || (alpha < MagickEpsilon))
+              q[i]=p[i];
+            else
+              q[i]=ClampToQuantum((src_alpha*(double) q[i]+dst_alpha*(double)
+                p[i])/alpha);
+          }
+          SetPixelAlpha(image,ClampToQuantum(alpha),q);
+        }
       p+=(ptrdiff_t) GetPixelChannels(image);
       q+=(ptrdiff_t) GetPixelChannels(image);
     }

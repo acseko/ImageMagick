@@ -296,22 +296,9 @@ MagickExport Image *AcquireImage(const ImageInfo *image_info,
         geometry_info;
 
       flags=ParseGeometry(option,&geometry_info);
-      if ((flags & GreaterValue) != 0)
-        {
-          if ((double) image->delay > floor(geometry_info.rho+0.5))
-            image->delay=CastDoubleToSizeT(floor(geometry_info.rho+0.5));
-        }
-      else
-        if ((flags & LessValue) != 0)
-          {
-            if ((double) image->delay < floor(geometry_info.rho+0.5))
-              image->delay=CastDoubleToSizeT(floor(geometry_info.rho+0.5));
-          }
-        else
-          image->delay=CastDoubleToSizeT(floor(geometry_info.rho+0.5));
-      if ((flags & SigmaValue) != 0)
-        image->ticks_per_second=CastDoubleToSsizeT(floor(geometry_info.sigma+
-          0.5));
+      if (flags != NoValue)
+        SetImageDelayFromGeometry(image,flags,&geometry_info,
+          UndefinedTicksPerSecond);
     }
   option=GetImageOption(image_info,"dispose");
   if (option != (const char *) NULL)
@@ -607,8 +594,17 @@ MagickExport Image *AppendImages(const Image *images,
       GetPixelInfo(next,&pixel);
       for (x=0; x < (ssize_t) next->columns; x++)
       {
+        ssize_t
+          i;
+
         GetPixelInfoPixel(next,p,&pixel);
         SetPixelViaPixelInfo(append_image,&pixel,q);
+        for (i=0; i < (ssize_t) GetPixelMetaChannels(append_image); i++)
+        {
+          PixelChannel channel = (PixelChannel) (MetaPixelChannels+i);
+          SetPixelChannel(append_image,channel,GetPixelChannel(next,channel,p),
+            q);
+        }
         p+=(ptrdiff_t) GetPixelChannels(next);
         q+=(ptrdiff_t) GetPixelChannels(append_image);
       }
@@ -774,7 +770,10 @@ MagickExport MagickBooleanType ClipImagePath(Image *image,const char *pathname,
           return(MagickFalse);
         }
     }
-  if (inside != MagickFalse)
+  /*
+    The inside of the path is black, which is where the mask permits updates.
+  */
+  if (inside == MagickFalse)
     (void) NegateImage(clip_mask,MagickFalse,exception);
   (void) FormatLocaleString(clip_mask->magick_filename,MagickPathExtent,
     "8BIM:1999,2998:%s\nPS",pathname);
@@ -2406,6 +2405,7 @@ MagickExport MagickBooleanType SetImageAlpha(Image *image,const Quantum alpha,
     status;
 
   PixelTrait
+    alpha_trait,
     original_mask;
 
   ssize_t
@@ -2415,6 +2415,7 @@ MagickExport MagickBooleanType SetImageAlpha(Image *image,const Quantum alpha,
   assert(image->signature == MagickCoreSignature);
   if (IsEventLogging() != MagickFalse)
     (void) LogMagickEvent(TraceEvent,GetMagickModule(),"...");
+  alpha_trait=image->alpha_trait;
   image->alpha_trait=BlendPixelTrait;
   if (image->storage_class == PseudoClass)
     {
@@ -2457,8 +2458,24 @@ MagickExport MagickBooleanType SetImageAlpha(Image *image,const Quantum alpha,
       }
     for (x=0; x < (ssize_t) image->columns; x++)
     {
-      if (GetPixelWriteMask(image,q) > (QuantumRange/2))
+      if ((image->channels & WriteMaskChannel) == 0)
         SetPixelAlpha(image,alpha,q);
+      else
+        {
+          double
+            mask,
+            pixel;
+
+          /*
+            The mask protects the alpha of the pixel, which is opaque if the
+            image had no alpha channel.
+          */
+          mask=QuantumScale*(double) GetPixelWriteMask(image,q);
+          pixel=(double) (alpha_trait == UndefinedPixelTrait ? OpaqueAlpha :
+            GetPixelAlpha(image,q));
+          SetPixelAlpha(image,ClampToQuantum(mask*pixel+(1.0-mask)*(double)
+            alpha),q);
+        }
       q+=(ptrdiff_t) GetPixelChannels(image);
     }
     if (SyncCacheViewAuthenticPixels(image_view,exception) == MagickFalse)
@@ -3352,7 +3369,13 @@ MagickExport MagickBooleanType SetImageMask(Image *image,const PixelMask type,
           break;
         }
       }
-      return(SyncImagePixelCache(image,exception));
+      status=SyncImagePixelCache(image,exception);
+      /*
+        Removing one mask must not disable the masks that remain.
+      */
+      if ((image->channels & (WriteMaskChannel | CompositeMaskChannel)) != 0)
+        image->mask_trait=UpdatePixelTrait;
+      return(status);
     }
   switch (type)
   {
@@ -3518,7 +3541,13 @@ MagickExport MagickBooleanType SetImageRegionMask(Image *image,
           break;
         }
       }
-      return(SyncImagePixelCache(image,exception));
+      status=SyncImagePixelCache(image,exception);
+      /*
+        Removing one mask must not disable the masks that remain.
+      */
+      if ((image->channels & (WriteMaskChannel | CompositeMaskChannel)) != 0)
+        image->mask_trait=UpdatePixelTrait;
+      return(status);
     }
   switch (type)
   {

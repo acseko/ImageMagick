@@ -14,13 +14,14 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
-#  Regression tests for XCF layer opacity and offsets.
+#  Regression tests for XCF samples, layer opacity, masks and offsets.
 #
 . ./common.shi
 . ${srcdir}/tests/common.shi
 
 rgb="${SRCDIR}/rgb_opacity.xcf"
 gray="${SRCDIR}/gray_opacity.xcf"
+mask="${SRCDIR}/layer_mask.xcf"
 offsets="${SRCDIR}/layer_offsets.xcf"
 alphas='%[fx:round(255*p{0,0}.a)] %[fx:round(255*p{1,0}.a)] %[fx:round(255*p{2,0}.a)]'
 
@@ -32,7 +33,7 @@ check_pixels()
     echo "ok" || { echo "not ok"; echo "# expected '$expected', got '$actual'"; }
 }
 
-echo "1..9"
+echo "1..18"
 # RLE with a float opacity of 0.5 following its legacy value of 127.
 check_pixels '128 64 64' "${rgb}[1]" -format "$alphas"
 # No layer opacity or stored alpha on the white background.
@@ -44,6 +45,23 @@ check_pixels '100 50 75' "$rgb" -flatten \
 check_pixels '128 64 0' "${gray}[1]" -format "$alphas"
 # Without an alpha channel, use just the layer opacity.
 check_pixels '64 64 64' "${gray}[0]" -format "$alphas"
+# The alpha of 255, 255 and 128 is multiplied by the mask of 255, 128 and 128.
+check_pixels '255 128 64' "${mask}[0]" -format "$alphas"
+# A disabled mask is ignored.
+check_pixels '255 255 255' "${mask}[1]" -format "$alphas"
+# A gray(100) pixel for each mode on srgb(60,120,180): addition, subtract,
+# divide, overlay (which is soft light), grain extract and grain merge of old
+# GIMP versions, then addition, subtract, divide, soft light, grain extract,
+# grain merge, hard mix, and divide with an opacity of 50%.
+# Grain extract is rounded differently at Q8.
+case `${MAGICK} -version | head -n 1` in
+  *" Q8"*) grain_extract='35,58,82' ;;
+  *) grain_extract='34,58,81' ;;
+esac
+check_pixels "63,86,100 0,8,31 60,100,100 20,42,66 $grain_extract 13,36,60 "\
+"63,86,100 0,8,31 60,100,100 20,42,66 $grain_extract 13,36,60 0,0,100 42,74,85 " \
+  "${SRCDIR}/layer_modes.xcf" -flatten -crop 1x1 \
+  -format '%[fx:round(100*r)],%[fx:round(100*g)],%[fx:round(100*b)] '
 # Every layer has the canvas of the 40x30 GIMP image.
 check_pixels '16x16 40x30+4+5 10x10 40x30+28+18 12x12 40x30-4+24 ' "$offsets" \
   -format '%wx%h %g '
@@ -53,3 +71,29 @@ check_pixels '10x10 40x30+28+18' "${offsets}[1]" -format '%wx%h %g'
 check_pixels '40x30 40x30+0+0 100 100 100 0' "$offsets" -background none \
   -flatten -format '%wx%h %g %[fx:round(100*p{19,20}.r)] %[fx:round(100*p{37,27}.g)] %[fx:round(100*p{0,29}.b)] %[fx:round(100*p{39,0}.a)]'
 check_pixels '40x30 40x30 40x30 ' "$offsets" -coalesce -format '%wx%h '
+# On white: a hidden group with a red layer, a blue group with an opacity of 50%
+# in the third pixel, a green group with a mask that hides the first pixel, and
+# a group that passes through with a gray multiply layer in the last pixel.
+check_pixels '100,100,100 0,100,0 50,50,100 50,50,50 ' "${SRCDIR}/layer_groups.xcf" -flatten \
+  -crop 1x1 -format '%[fx:round(100*r)],%[fx:round(100*g)],%[fx:round(100*b)] '
+# A layer of a hidden group is visible if it is selected by its index.
+check_pixels '100,0,0' "${SRCDIR}/layer_groups.xcf[1]" -flatten \
+  -format '%[fx:round(100*r)],%[fx:round(100*g)],%[fx:round(100*b)]'
+# A hidden layer does not change the color of translucent pixels.
+check_pixels '100,50,0' -size 1x1 'xc:rgba(100%,50%,0%,0.5)' xc:blue \
+  -compose None -composite \
+  -format '%[fx:round(100*r)],%[fx:round(100*g)],%[fx:round(100*b)]'
+# The indexes of a palette image with a transparent last pixel.
+colors='%[fx:round(100*r)],%[fx:round(100*g)],%[fx:round(100*b)],%[fx:round(100*a)] '
+check_pixels '100,40,0,100 0,20,80,100 0,100,0,0 ' "${SRCDIR}/indexed.xcf" \
+  -crop 1x1 -format "$colors"
+# Linear 32-bit floats with a mask that halves the alpha of the last pixel.
+check_pixels '0,74,100,100 50,74,80,100 100,100,100,50 ' \
+  "${SRCDIR}/linear_float.xcf" -crop 1x1 -format "$colors"
+# 16-bit samples in tiles with zlib compression.
+case `"${MAGICK}" -version` in
+  *zlib*)
+    check_pixels '0,1,1,100 50,100,25,100 80,20,40,100 ' \
+      "${SRCDIR}/zlib_16bit.xcf" -crop 1x1 -format "$colors" ;;
+  *) echo "ok # SKIP zlib delegate unavailable" ;;
+esac

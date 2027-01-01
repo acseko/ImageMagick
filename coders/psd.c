@@ -169,7 +169,9 @@ typedef struct _LayerInfo
   unsigned char
     clipping,
     flags,
+    hidden,
     name[257],
+    section,
     visible;
 
   unsigned short
@@ -262,6 +264,8 @@ static const char *CompositeOperatorToPSDBlendMode(const Image *image)
       return(image->endian == LSBEndian ? "ffid" : "diff");
     case DissolveCompositeOp:
       return(image->endian == LSBEndian ? "ssid" : "diss");
+    case DivideCompositeOp:
+      return(image->endian == LSBEndian ? "vidf" : "fdiv");
     case ExclusionCompositeOp:
       return(image->endian == LSBEndian ? "dums" : "smud");
     case HardLightCompositeOp:
@@ -280,6 +284,8 @@ static const char *CompositeOperatorToPSDBlendMode(const Image *image)
       return(image->endian == LSBEndian ? "tiLl" : "lLit");
     case LuminizeCompositeOp:
       return(image->endian == LSBEndian ? " mul" : "lum ");
+    case MinusSrcCompositeOp:
+      return(image->endian == LSBEndian ? "busf" : "fsub");
     case MultiplyCompositeOp:
       return(image->endian == LSBEndian ? " lum" : "mul ");
     case OverlayCompositeOp:
@@ -290,6 +296,7 @@ static const char *CompositeOperatorToPSDBlendMode(const Image *image)
       return(image->endian == LSBEndian ? " tas" : "sat ");
     case ScreenCompositeOp:
       return(image->endian == LSBEndian ? "nrcs" : "scrn");
+    case PegtopLightCompositeOp:
     case SoftLightCompositeOp:
       return(image->endian == LSBEndian ? "tiLs" : "sLit");
     case VividLightCompositeOp:
@@ -940,6 +947,10 @@ static CompositeOperator PSDBlendModeToCompositeOperator(const char *mode)
     return(PinLightCompositeOp);
   if (LocaleNCompare(mode,"hMix",4) == 0)
     return(HardMixCompositeOp);
+  if (LocaleNCompare(mode,"fsub",4) == 0)
+    return(MinusSrcCompositeOp);
+  if (LocaleNCompare(mode,"fdiv",4) == 0)
+    return(DivideCompositeOp);
   return(OverCompositeOp);
 }
 
@@ -1665,7 +1676,7 @@ static MagickBooleanType ReadPSDLayer(Image *image,const ImageInfo *image_info,
     (void) SetImageBackgroundColor(layer_info->image,exception);
   layer_info->image->compose=PSDBlendModeToCompositeOperator(
     layer_info->blendkey);
-  if (layer_info->visible == MagickFalse)
+  if ((layer_info->visible == MagickFalse) || (layer_info->hidden != 0))
     layer_info->image->compose=NoCompositeOp;
   /*
     Set up some hidden attributes for folks that need them.
@@ -1838,6 +1849,8 @@ static void AttachPSDLayers(Image *image,LayerInfo *layer_info,
     if (i < (number_layers-1))
       layer_info[i].image->next=layer_info[i+1].image;
     layer_info[i].image->page=layer_info[i].page;
+    layer_info[i].image->page.width=image->columns;
+    layer_info[i].image->page.height=image->rows;
   }
   image->next=layer_info[0].image;
   layer_info[0].image->previous=image;
@@ -1879,6 +1892,7 @@ static void ParseAdditionalInfo(LayerInfo *layer_info)
     remaining_length;
 
   unsigned char
+    *next,
     *p;
 
   unsigned int
@@ -1903,7 +1917,11 @@ static void ParseAdditionalInfo(LayerInfo *layer_info)
     remaining_length-=12;
     if ((size_t) size > remaining_length)
       break;
-    if (LocaleNCompare(key,"luni",sizeof(key)) == 0)
+    next=p+(ptrdiff_t) size;
+    if (((LocaleNCompare(key,"lsct",sizeof(key)) == 0) ||
+         (LocaleNCompare(key,"lsdk",sizeof(key)) == 0)) && (size >= 4))
+      layer_info->section=p[3];
+    else if (LocaleNCompare(key,"luni",sizeof(key)) == 0)
       {
         unsigned char
           decoded[sizeof(layer_info->name)],
@@ -1937,12 +1955,53 @@ static void ParseAdditionalInfo(LayerInfo *layer_info)
             *name='\0';
             (void) memcpy(layer_info->name,decoded,(size_t) (name-decoded)+1);
           }
-        break;
       }
-    else
-      p+=(ptrdiff_t) size;
+    p=next;
     remaining_length-=(size_t) size;
   }
+}
+
+/*
+  The layers go from the bottom to the top.  A group has a divider below its
+  layers and a record above them that says whether the group is visible.
+*/
+static void HidePSDLayerGroups(LayerInfo *layer_info,
+  const ssize_t number_layers)
+{
+  size_t
+    depth,
+    hidden_depth;
+
+  ssize_t
+    i;
+
+  depth=0;
+  hidden_depth=0;
+  for (i=number_layers-1; i >= 0; i--)
+    switch (layer_info[i].section)
+    {
+      case 1:
+      case 2:
+      {
+        depth++;
+        if ((hidden_depth == 0) && (layer_info[i].visible == MagickFalse))
+          hidden_depth=depth;
+        break;
+      }
+      case 3:
+      {
+        if (hidden_depth == depth)
+          hidden_depth=0;
+        if (depth > 0)
+          depth--;
+        break;
+      }
+      default:
+      {
+        layer_info[i].hidden=hidden_depth != 0 ? 1 : 0;
+        break;
+      }
+    }
 }
 
 static MagickSizeType GetLayerInfoSize(const PSDInfo *psd_info,Image *image)
@@ -2302,6 +2361,7 @@ static MagickBooleanType ReadPSDLayersInternal(Image *image,
       }
   }
 
+  HidePSDLayerGroups(layer_info,number_layers);
   for (i=0; i < number_layers; i++)
   {
     if (IsEmptyPSDLayer(&layer_info[i]) != MagickFalse)
